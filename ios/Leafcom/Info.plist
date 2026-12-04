@@ -48,8 +48,14 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Leafcom needs camera access for video calls and capturing media to share in chats.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Leafcom needs microphone access to make and receive voice calls.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Leafcom needs permission to save downloaded files and media to your photo library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Leafcom needs photo library access to select and share photos or documents in chats.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
