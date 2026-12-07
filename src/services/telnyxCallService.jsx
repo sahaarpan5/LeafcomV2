@@ -1,4 +1,5 @@
 
+import './patchTelnyxSdk';
 import axios from 'axios';
 
 import {

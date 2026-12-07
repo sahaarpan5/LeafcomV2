@@ -12,13 +12,15 @@ import {
   StatusBar,
   Animated,
   Dimensions,
-  Modal,
   Platform,
   TouchableWithoutFeedback,
   ActivityIndicator,
   Alert,
   Linking,
+  KeyboardAvoidingView,
+  Keyboard,
 } from 'react-native';
+import AppModal from '../../util/AppModal';
 import Loader from '../../util/Loader';
 import { ref, onValue } from 'firebase/database';
 import { database } from '../../config/firebaseConfig';
@@ -31,6 +33,7 @@ import { getAuthToken } from '../../services/SecureTokenStorage';
 import {
   makeTelnyxCall,
   endTelnyxCall,
+  getCurrentTelnyxCall,
 } from '../../services/telnyxCallService';
 import FAQModal from '../../util/FAQModal';
 
@@ -172,6 +175,11 @@ const DashbaordScreen = ({ navigation }) => {
   const [isLoadingCategories, setIsLoadingCategories] = useState(true);
 
   const [showInCallModal, setShowInCallModal] = useState(false);
+  const [showCallModal, setShowCallModal] = useState(false);
+  const [callContacts, setCallContacts] = useState([]);
+  const [isLoadingCallContacts, setIsLoadingCallContacts] = useState(false);
+  const [selectedCallContact, setSelectedCallContact] = useState(null);
+  const [callTargetUser, setCallTargetUser] = useState(null);
   const [callStatus, setCallStatus] = useState('Connecting...');
   const [callPhoneNumber, setCallPhoneNumber] = useState('');
   const [isMuted, setIsMuted] = useState(false);
@@ -351,7 +359,7 @@ const DashbaordScreen = ({ navigation }) => {
 
     const loadFirebaseNotifications = async () => {
       try {
-        const userId = 2467;
+        const userId = profileInfo?.id || profileInfo?.user_id || 2467;
 
         if (!userId) {
           console.log('User ID not found');
@@ -717,7 +725,7 @@ const DashbaordScreen = ({ navigation }) => {
         unsubscribeGroup();
       }
     };
-  }, []);
+  }, [profileInfo?.id, profileInfo?.user_id]);
 
   // useEffect(() => {
   //   const userId = 2467; // Replace with logged-in user ID
@@ -889,7 +897,7 @@ const DashbaordScreen = ({ navigation }) => {
 
   useEffect(() => {
     // Replace with the actual logged-in user's ID when available.
-    const userId = 2467;
+    const userId = profileInfo?.id || profileInfo?.user_id;
 
     const userNotificationRef = ref(
       database,
@@ -1112,7 +1120,7 @@ const DashbaordScreen = ({ navigation }) => {
       unsubscribeUser();
       unsubscribeGroup();
     };
-  }, []);
+  }, [profileInfo?.id, profileInfo?.user_id]);
 
   const handleRecentFirst = () => {
     setSelectedTimeFilter('recent');
@@ -1750,7 +1758,7 @@ const DashbaordScreen = ({ navigation }) => {
 
       const payload = {
         type: 2,
-        user_identifier: 'User_2467_2',
+        user_identifier: `User_${profileInfo?.id || profileInfo?.user_id || 2467}_2`,
         field_name: firebaseKey,
       };
       console.log('delete payload', payload);
@@ -1783,7 +1791,7 @@ const DashbaordScreen = ({ navigation }) => {
       Alert.alert(
         'Error',
         error.response?.data?.message ||
-          'Failed to delete the message. Please try again.',
+        'Failed to delete the message. Please try again.',
       );
     } finally {
       setDeletingMessageId(null);
@@ -1800,7 +1808,7 @@ const DashbaordScreen = ({ navigation }) => {
 
       const payload = {
         type: 1,
-        user_identifier: 'Group_2_2467',
+        user_identifier: `Group_2_${profileInfo?.id || profileInfo?.user_id || 2467}`,
       };
 
       const response = await axios.post(
@@ -1833,7 +1841,7 @@ const DashbaordScreen = ({ navigation }) => {
       Alert.alert(
         'Error',
         error.response?.data?.message ||
-          'Unable to clear messages. Please try again.',
+        'Unable to clear messages. Please try again.',
       );
     } finally {
       setClearingMessages(false);
@@ -2061,23 +2069,23 @@ const DashbaordScreen = ({ navigation }) => {
       const userTypeCategories =
         userTypeData.success && Array.isArray(userTypeData.data)
           ? userTypeData.data.map(item => {
-              const typeId = item.type.toLowerCase().replace(/\s+/g, '_');
+            const typeId = item.type.toLowerCase().replace(/\s+/g, '_');
 
-              return {
-                id: typeId,
-                name: item.type,
-                readCount: Number(item.user_count || 0),
-                unreadCount: Number(item.unread_count || 0),
+            return {
+              id: typeId,
+              name: item.type,
+              readCount: Number(item.user_count || 0),
+              unreadCount: Number(item.unread_count || 0),
+              icon: require('../../asset/people.png'),
+              color: '#76577F',
+              subtitle: `${item.type} Contacts`,
+              children: (item.sub_types || []).map((subType, index) => ({
+                id: `${typeId}_${index}`,
+                name: subType,
                 icon: require('../../asset/people.png'),
-                color: '#76577F',
-                subtitle: `${item.type} Contacts`,
-                children: (item.sub_types || []).map((subType, index) => ({
-                  id: `${typeId}_${index}`,
-                  name: subType,
-                  icon: require('../../asset/people.png'),
-                })),
-              };
-            })
+              })),
+            };
+          })
           : [];
 
       // ------------------------------------------
@@ -2257,7 +2265,7 @@ const DashbaordScreen = ({ navigation }) => {
       setIsLoadingCategories(true);
       const token = await getAuthToken();
 
-       
+
       console.log('Fetched auth token:', token);
 
       if (!token) {
@@ -2450,7 +2458,7 @@ const DashbaordScreen = ({ navigation }) => {
     try {
       setIsSavingSignature(true);
 
-      
+
       const token = await getAuthToken();
 
       if (!token) {
@@ -2510,7 +2518,7 @@ const DashbaordScreen = ({ navigation }) => {
       Alert.alert(
         'Error',
         error.response?.data?.message ||
-          'Something went wrong while creating the signature.',
+        'Something went wrong while creating the signature.',
       );
     } finally {
       setIsSavingSignature(false);
@@ -2521,7 +2529,7 @@ const DashbaordScreen = ({ navigation }) => {
     try {
       setIsLoadingSignatures(true);
 
-     
+
       const token = await getAuthToken();
 
       if (!token) {
@@ -2645,7 +2653,7 @@ const DashbaordScreen = ({ navigation }) => {
       Alert.alert(
         'Error',
         error.response?.data?.message ||
-          'Something went wrong while sending email.',
+        'Something went wrong while sending email.',
       );
     } finally {
       setIsSendingEmail(false);
@@ -2769,7 +2777,7 @@ const DashbaordScreen = ({ navigation }) => {
         setIsLoadingCategories(true);
       }
 
-     
+
       const token = await getAuthToken();
 
       if (!token) {
@@ -2909,6 +2917,205 @@ const DashbaordScreen = ({ navigation }) => {
     );
   };
 
+  const handleOpenUserCallModal = async userItem => {
+    const userId = userItem?.sender_id || userItem?.id;
+    const displayName =
+      userItem?.sender_name ||
+      userItem?.user_name ||
+      userItem?.name ||
+      'Contact';
+    const fallbackPhone = String(
+      userItem?.mobile_no || userItem?.number || '',
+    ).trim();
+    const hadParentModalOpen =
+      showDialModal ||
+      showWhatsAppModal ||
+      showMessageModal ||
+      showMessageSidebar ||
+      showSideNav ||
+      showFilterModal ||
+      showTimeModal ||
+      showActivityTimeModal ||
+      showActivityQuickFilterModal ||
+      showDashboardModal ||
+      showEmailHistory;
+
+    if (hadParentModalOpen) {
+      closeAllModals();
+    }
+
+    setCallTargetUser({
+      id: userId,
+      name: displayName,
+      type: userItem?.user_type || userItem?.type || 'Users',
+    });
+    setSelectedCallContact(null);
+    setCallContacts([]);
+    setIsLoadingCallContacts(true);
+
+    if (hadParentModalOpen && Platform.OS !== 'ios') {
+      setTimeout(() => setShowCallModal(true), 400);
+    } else {
+      setShowCallModal(true);
+    }
+
+    try {
+      const token = await getAuthToken();
+      let available = [];
+
+      if (token && userId) {
+        const response = await axios.post(
+          'https://leafcom.us/backend/api/chat-application/usersContactsList',
+          { user_id: userId },
+          {
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+          },
+        );
+
+        if (response.data?.success) {
+          const apiContacts = response.data?.data?.contacts || [];
+          available = apiContacts
+            .map(contact => ({
+              id: String(contact.id),
+              name: contact.full_name || displayName,
+              role: contact.type || '',
+              phoneNumber: contact.phone1_country_code
+                ? `${contact.phone1_country_code}${contact.phone1 || ''}`
+                : contact.phone1 || '',
+            }))
+            .filter(contact => String(contact.phoneNumber || '').trim() !== '');
+        }
+      }
+
+      if (available.length === 0 && fallbackPhone) {
+        available = [
+          {
+            id: String(userId || 'primary'),
+            name: displayName,
+            role:
+              userItem?.user_type_details ||
+              userItem?.subType ||
+              userItem?.user_type ||
+              '',
+            phoneNumber: fallbackPhone,
+          },
+        ];
+      }
+
+      setCallContacts(available);
+      setSelectedCallContact(available[0] || null);
+    } catch (error) {
+      console.log(
+        'Fetch Call Contacts Error:',
+        error?.response?.data || error?.message,
+      );
+
+      if (fallbackPhone) {
+        const fallbackList = [
+          {
+            id: String(userId || 'primary'),
+            name: displayName,
+            role:
+              userItem?.user_type_details ||
+              userItem?.subType ||
+              userItem?.user_type ||
+              '',
+            phoneNumber: fallbackPhone,
+          },
+        ];
+        setCallContacts(fallbackList);
+        setSelectedCallContact(fallbackList[0]);
+      } else {
+        setCallContacts([]);
+        setSelectedCallContact(null);
+      }
+    } finally {
+      setIsLoadingCallContacts(false);
+    }
+  };
+
+  const handleStartUserCall = async () => {
+    if (!selectedCallContact?.phoneNumber) {
+      Alert.alert('Select Contact', 'Please select a phone number first.');
+      return;
+    }
+
+    if (isCalling) {
+      return;
+    }
+
+    try {
+      const token = await getAuthToken();
+      if (!token) {
+        Alert.alert('Authentication Error', 'Please login again.');
+        return;
+      }
+
+      const selectedNumber = String(selectedCallContact.phoneNumber).trim();
+      setIsCalling(true);
+      setCallPhoneNumber(selectedNumber);
+      setCallStatus('Connecting...');
+      setIsMuted(false);
+      setShowCallModal(false);
+
+      if (Platform.OS !== 'ios') {
+        await new Promise(resolve => setTimeout(resolve, 350));
+      }
+      setShowInCallModal(true);
+
+      await makeTelnyxCall({
+        receiverId: callTargetUser?.id || selectedCallContact.id,
+        receiverName:
+          selectedCallContact.name || callTargetUser?.name || selectedNumber,
+        receiverType:
+          selectedCallContact.role || callTargetUser?.type || 'Users',
+        toNumber: selectedNumber,
+        authToken: token,
+
+        onCallState: state => {
+          const normalizedState = String(state || '').toUpperCase();
+
+          if (normalizedState.includes('ACTIVE')) {
+            setCallStatus('Connected');
+          } else if (normalizedState.includes('RINGING')) {
+            setCallStatus('Ringing...');
+          } else if (
+            normalizedState.includes('ENDED') ||
+            normalizedState.includes('FAILED')
+          ) {
+            const failed = normalizedState.includes('FAILED');
+            setCallStatus(failed ? 'Call failed' : 'Call ended');
+
+            setTimeout(() => {
+              setShowInCallModal(false);
+            }, 1000);
+          } else if (normalizedState.includes('CONNECTING')) {
+            setCallStatus('Connecting...');
+          }
+        },
+      });
+    } catch (error) {
+      setShowInCallModal(false);
+
+      console.log(
+        'User Call Error:',
+        error?.response?.data || error?.message || error,
+      );
+
+      Alert.alert(
+        'Call Failed',
+        error?.response?.data?.message ||
+        error?.message ||
+        'Unable to initiate the call.',
+      );
+    } finally {
+      setIsCalling(false);
+    }
+  };
+
   const handleDialerCall = async () => {
     if (!phoneNumber?.trim()) {
       Alert.alert('Validation', 'Please enter a phone number.');
@@ -3018,8 +3225,8 @@ const DashbaordScreen = ({ navigation }) => {
       Alert.alert(
         'Call Failed',
         error?.response?.data?.message ||
-          error?.message ||
-          'Unable to initiate the call.',
+        error?.message ||
+        'Unable to initiate the call.',
       );
     } finally {
       setIsCalling(false);
@@ -3128,7 +3335,11 @@ const DashbaordScreen = ({ navigation }) => {
       setShowDialModal(false);
       setActiveTab('directory');
 
+      setShowDialModal(false);
+      setActiveTab('directory');
+
       navigation.navigate('UserChatPage', {
+        myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
         senderId: contact.sender_id,
         sender_id: contact.sender_id,
         userName: item?.user_name || contact.user_name || enteredNumber,
@@ -3166,8 +3377,8 @@ const DashbaordScreen = ({ navigation }) => {
       Alert.alert(
         'Error',
         error.response?.data?.message ||
-          error.message ||
-          'Unable to open WhatsApp chat.',
+        error.message ||
+        'Unable to open WhatsApp chat.',
       );
     } finally {
       setIsWPCalling(false);
@@ -3212,7 +3423,11 @@ const DashbaordScreen = ({ navigation }) => {
         return;
       }
 
+      setShowDialModal(false);
+      setActiveTab('directory');
+
       navigation.navigate('UserChatPage', {
+        myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
         senderId: contact.sender_id,
         sender_id: contact.sender_id,
         userName: item?.user_name || enteredNumber,
@@ -3260,6 +3475,11 @@ const DashbaordScreen = ({ navigation }) => {
     setShowEmailHistory(false);
     setShowActivityTimeModal(false);
     setShowActivityQuickFilterModal(false);
+    setShowCallModal(false);
+    setShowMessageSidebar(false);
+    setShowSideNav(false);
+    setCountryModalVisible(false);
+    setCountrySearch('');
     setActiveDropdown(null);
   };
 
@@ -3268,7 +3488,7 @@ const DashbaordScreen = ({ navigation }) => {
     if (parent) {
       setParentModal(parent);
     }
-    setTimeout(() => {
+    const openSelectedModal = () => {
       switch (modalName) {
         case 'filter':
           setShowFilterModal(true);
@@ -3310,7 +3530,12 @@ const DashbaordScreen = ({ navigation }) => {
           setShowActivityQuickFilterModal(true);
           break;
       }
-    }, 300);
+    };
+    if (Platform.OS === 'ios') {
+      openSelectedModal();
+    } else {
+      setTimeout(openSelectedModal, 400);
+    }
   };
 
   const closeFilterAndOpenParent = () => {
@@ -3338,6 +3563,24 @@ const DashbaordScreen = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const topInset =
     Platform.OS === 'ios' ? insets.top : StatusBar.currentHeight || 20;
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    const showEvent =
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent =
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => {
+      setIsKeyboardVisible(true);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setIsKeyboardVisible(false);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   // ============================================================
   // RENDER: TOP BAR - TALLER HEIGHT
@@ -3531,6 +3774,7 @@ const DashbaordScreen = ({ navigation }) => {
               navigation.navigate('GroupChat', {
                 id: groupToOpen.id,
                 senderId: groupToOpen.id,
+                myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                 name: groupToOpen.name || groupToOpen.group_name,
                 userName: groupToOpen.name || groupToOpen.group_name,
                 group_id: groupToOpen.group_id,
@@ -3559,6 +3803,7 @@ const DashbaordScreen = ({ navigation }) => {
           ].includes(profileTypeDetails);
 
           navigation.navigate('UserChatPage', {
+            myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
             senderId: item.sender_id || item.senderId,
 
             userName:
@@ -3689,7 +3934,7 @@ const DashbaordScreen = ({ navigation }) => {
     );
 
     return (
-      <Modal
+      <AppModal
         visible={showMessageSidebar}
         transparent
         animationType="none"
@@ -3833,7 +4078,7 @@ const DashbaordScreen = ({ navigation }) => {
             </TouchableWithoutFeedback>
           </View>
         </TouchableWithoutFeedback>
-      </Modal>
+      </AppModal>
     );
   };
 
@@ -3912,7 +4157,10 @@ const DashbaordScreen = ({ navigation }) => {
                 { backgroundColor: '#6C63FF20' },
               ]}
               onPress={() => {
+                setShowDialModal(false);
+                setActiveTab('directory');
                 navigation.navigate('UserChatPage', {
+                  myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                   senderId: item.id,
                   userName: item.name || item.user_name,
                   userImage: item.profile_picture,
@@ -3947,7 +4195,10 @@ const DashbaordScreen = ({ navigation }) => {
             <TouchableOpacity
               style={[styles.contactIconSmall]}
               onPress={() => {
+                setShowDialModal(false);
+                setActiveTab('directory');
                 navigation.navigate('UserChatPage', {
+                  myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                   senderId: item.id,
                   userName: item.name || item.user_name,
                   userImage: item.profile_picture,
@@ -3967,7 +4218,6 @@ const DashbaordScreen = ({ navigation }) => {
                 });
               }}
             >
-              >
               <Image
                 source={require('../../asset/mail.png')}
                 style={{
@@ -3980,7 +4230,7 @@ const DashbaordScreen = ({ navigation }) => {
           )}
           <TouchableOpacity
             style={[styles.contactIconSmall, { backgroundColor: '#4CAF5020' }]}
-            onPress={() => openModal('dial')}
+            onPress={() => handleOpenUserCallModal(item)}
           >
             <Image
               source={require('../../asset/circle-call.png')}
@@ -3995,7 +4245,10 @@ const DashbaordScreen = ({ navigation }) => {
             <TouchableOpacity
               style={[styles.contactIconSmall]}
               onPress={() => {
+                setShowDialModal(false);
+                setActiveTab('directory');
                 navigation.navigate('UserChatPage', {
+                  myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                   senderId: item.id,
                   userName: item.name || item.user_name,
                   userImage: item.profile_picture,
@@ -4016,7 +4269,6 @@ const DashbaordScreen = ({ navigation }) => {
                 });
               }}
             >
-              >
               <Image
                 source={require('../../asset/whatsapp.png')}
                 style={{
@@ -4030,7 +4282,10 @@ const DashbaordScreen = ({ navigation }) => {
           <TouchableOpacity
             style={[styles.contactIconSmall]}
             onPress={() => {
+              setShowDialModal(false);
+              setActiveTab('directory');
               navigation.navigate('UserChatPage', {
+                myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                 senderId: item.id,
                 userName: item.name || item.user_name,
                 userImage: item.profile_picture,
@@ -4050,7 +4305,6 @@ const DashbaordScreen = ({ navigation }) => {
               });
             }}
           >
-            >
             <Image
               source={require('../../asset/message.png')}
               style={{
@@ -4069,11 +4323,11 @@ const DashbaordScreen = ({ navigation }) => {
     const filteredContacts =
       type === 'whatsapp'
         ? userList.filter(
-            user => user.whatsapp_number && user.whatsapp_number.trim() !== '',
-          )
+          user => user.whatsapp_number && user.whatsapp_number.trim() !== '',
+        )
         : userList.filter(
-            user => user.mobile_no && user.mobile_no.trim() !== '',
-          );
+          user => user.mobile_no && user.mobile_no.trim() !== '',
+        );
     const isVisible =
       type === 'whatsapp' ? showWhatsAppModal : showMessageModal;
     const setVisible =
@@ -4081,37 +4335,25 @@ const DashbaordScreen = ({ navigation }) => {
     console.log('selectedUserType', selectedUserType);
 
     return (
-      <Modal
+      <AppModal
         visible={isVisible}
         transparent
         animationType="slide"
-        onRequestClose={() => setVisible(false)}
+        onRequestClose={() => {
+          if (countryModalVisible) {
+            setCountryModalVisible(false);
+            setCountrySearch('');
+            return;
+          }
+          setVisible(false);
+        }}
       >
-        <View
+        <KeyboardAvoidingView
           style={[
             styles.dialModalContainer,
             { paddingTop: topInset + 12 },
           ]}
-          onPress={() =>
-            navigation.navigate('UserChatPage', {
-              senderId: item.sender_id,
-              userName: item.sender_name || item.user_name,
-              userImage: item.sender_profile_picture,
-              userType: item.user_type,
-              userTypeDetails: item.user_type_details,
-              commType: 'inApp',
-              whatsapp_number: item.whatsapp_number,
-              whatsappNumber: item.whatsapp_number,
-              phone: item.mobile_no,
-              showChatBubble: item.user_type_details !== 'Dialer Contact',
-              showEmailIcon: isValidEmail(item.email),
-              showWhatsAppIcon:
-                !!item.whatsapp_number && item.whatsapp_number.trim() !== '',
-              showPhoneIcon: true,
-              useremail: profileInfo.email,
-              showMessageIcon: true,
-            })
-          }
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           <View style={styles.dialModalContent}>
             <View style={styles.dialModalHeader}>
@@ -4259,8 +4501,11 @@ const DashbaordScreen = ({ navigation }) => {
                           backgroundColor: '#FFFFFF',
                         },
                       ]}
-                      onPress={() =>
+                      onPress={() => {
+                        setVisible(false);
                         navigation.navigate('UserChatPage', {
+                          myUserId:
+                            profileInfo?.id || profileInfo?.user_id || '2467',
                           senderId: item.sender_id,
                           userName: item.sender_name || item.user_name,
                           userImage: item.sender_profile_picture,
@@ -4279,8 +4524,8 @@ const DashbaordScreen = ({ navigation }) => {
                           showPhoneIcon: true,
                           useremail: profileInfo.email,
                           showMessageIcon: true,
-                        })
-                      }
+                        });
+                      }}
                     >
                       {/* <View style={styles.whatsappContactAvatar}>
                       <Text style={styles.whatsappContactAvatarText}>
@@ -4374,6 +4619,10 @@ const DashbaordScreen = ({ navigation }) => {
                               style={[styles.contactIconSmall]}
                               onPress={() => {
                                 navigation.navigate('UserChatPage', {
+                                  myUserId:
+                                    profileInfo?.id ||
+                                    profileInfo?.user_id ||
+                                    '2467',
                                   senderId: item.sender_id,
                                   userName: item.sender_name || item.user_name,
                                   userImage: item.sender_profile_picture,
@@ -4410,6 +4659,10 @@ const DashbaordScreen = ({ navigation }) => {
                               style={[styles.contactIconSmall]}
                               onPress={() => {
                                 navigation.navigate('UserChatPage', {
+                                  myUserId:
+                                    profileInfo?.id ||
+                                    profileInfo?.user_id ||
+                                    '2467',
                                   senderId: item.sender_id,
                                   userName: item.sender_name || item.user_name,
                                   userImage: item.sender_profile_picture,
@@ -4447,7 +4700,7 @@ const DashbaordScreen = ({ navigation }) => {
                               styles.contactIconSmall,
                               { backgroundColor: '#4CAF5020' },
                             ]}
-                            onPress={() => openModal('dial')}
+                            onPress={() => handleOpenUserCallModal(item)}
                           >
                             <Image
                               source={require('../../asset/circle-call.png')}
@@ -4464,6 +4717,10 @@ const DashbaordScreen = ({ navigation }) => {
                                 style={[styles.contactIconSmall]}
                                 onPress={() => {
                                   navigation.navigate('UserChatPage', {
+                                    myUserId:
+                                      profileInfo?.id ||
+                                      profileInfo?.user_id ||
+                                      '2467',
                                     senderId: item.sender_id,
                                     userName:
                                       item.sender_name || item.user_name,
@@ -4502,6 +4759,10 @@ const DashbaordScreen = ({ navigation }) => {
                               style={[styles.contactIconSmall]}
                               onPress={() => {
                                 navigation.navigate('UserChatPage', {
+                                  myUserId:
+                                    profileInfo?.id ||
+                                    profileInfo?.user_id ||
+                                    '2467',
                                   senderId: item.sender_id,
                                   userName: item.sender_name || item.user_name,
                                   userImage: item.sender_profile_picture,
@@ -4589,7 +4850,14 @@ const DashbaordScreen = ({ navigation }) => {
                 />
               </View>
             ) : (
-              <View style={styles.dialNumberContainer}>
+              <ScrollView
+                style={styles.dialNumberScroll}
+                contentContainerStyle={styles.dialNumberContainer}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+                bounces={false}
+                automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+              >
                 {/* Phone Input */}
                 <View style={styles.phoneInputContainer}>
                   <TouchableOpacity
@@ -4683,16 +4951,17 @@ const DashbaordScreen = ({ navigation }) => {
                     </TouchableOpacity>
                   )}
                 </View>
-              </View>
+              </ScrollView>
             )}
           </View>
-        </View>
-      </Modal>
+        </KeyboardAvoidingView>
+        {countryModalVisible && renderCountryPickerOverlay()}
+      </AppModal>
     );
   };
 
   const renderActivityTimeModal = () => (
-    <Modal
+    <AppModal
       visible={showActivityTimeModal}
       transparent
       animationType="slide"
@@ -4775,7 +5044,7 @@ const DashbaordScreen = ({ navigation }) => {
           </View>
         </View>
       </View>
-    </Modal>
+    </AppModal>
   );
 
   const renderDropdown = (options, selectedId, onSelect, label, dropdownId) => {
@@ -4843,7 +5112,7 @@ const DashbaordScreen = ({ navigation }) => {
                       style={[
                         styles.dropdownItemText,
                         selectedId === option.id &&
-                          styles.dropdownItemTextActive,
+                        styles.dropdownItemTextActive,
                       ]}
                     >
                       {option.label}
@@ -4871,7 +5140,7 @@ const DashbaordScreen = ({ navigation }) => {
   };
   const renderActivityQuickFilterModal = () => {
     return (
-      <Modal
+      <AppModal
         visible={showActivityQuickFilterModal}
         transparent
         animationType="slide"
@@ -4880,22 +5149,23 @@ const DashbaordScreen = ({ navigation }) => {
           setActiveDropdown(null);
         }}
       >
-      <View
-        style={[
-          styles.quickFilterModalOverlay,
-          { paddingTop: topInset + 12 },
-        ]}
-      >
-        <View
+        <KeyboardAvoidingView
           style={[
-            styles.quickFilterModalContent,
-            {
-              height: Math.min(SCREEN_HEIGHT * 0.95, SCREEN_HEIGHT - topInset - 16),
-              maxHeight: SCREEN_HEIGHT - topInset - 16,
-              minHeight: undefined,
-            },
+            styles.quickFilterModalOverlay,
+            { paddingTop: topInset + 12 },
           ]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
+          <View
+            style={[
+              styles.quickFilterModalContent,
+              {
+                flex: 1,
+                maxHeight: Math.min(SCREEN_HEIGHT * 0.95, SCREEN_HEIGHT - topInset - 16),
+                minHeight: undefined,
+              },
+            ]}
+          >
             <View style={styles.quickFilterModalHeader}>
               <View>
                 <Text style={styles.quickFilterModalTitle}>Quick Filter</Text>
@@ -4927,6 +5197,7 @@ const DashbaordScreen = ({ navigation }) => {
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.quickFilterScrollContent}
               keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
             >
               <View style={styles.quickFilterGroup}>
                 <Text style={styles.quickFilterGroupLabel}>Search</Text>
@@ -4965,7 +5236,12 @@ const DashbaordScreen = ({ navigation }) => {
                 </View>
               </View>
 
-              <View style={styles.quickFilterGrid}>
+              <View
+                style={[
+                  styles.quickFilterGrid,
+                  activeDropdown && { zIndex: 9999, elevation: 9999 },
+                ]}
+              >
                 {/* READ */}
                 <View
                   style={[
@@ -5003,7 +5279,7 @@ const DashbaordScreen = ({ navigation }) => {
                   style={[
                     styles.quickFilterGridItem,
                     activeDropdown === 'thread' &&
-                      styles.quickFilterGridItemOpen,
+                    styles.quickFilterGridItemOpen,
                   ]}
                 >
                   {renderDropdown(
@@ -5020,7 +5296,7 @@ const DashbaordScreen = ({ navigation }) => {
                   style={[
                     styles.quickFilterGridItem,
                     activeDropdown === 'channel' &&
-                      styles.quickFilterGridItemOpen,
+                    styles.quickFilterGridItemOpen,
                   ]}
                 >
                   {renderDropdown(
@@ -5053,7 +5329,7 @@ const DashbaordScreen = ({ navigation }) => {
                   style={[
                     styles.quickFilterGridItem,
                     activeDropdown === 'minunread' &&
-                      styles.quickFilterGridItemOpen,
+                    styles.quickFilterGridItemOpen,
                   ]}
                 >
                   {renderDropdown(
@@ -5073,184 +5349,184 @@ const DashbaordScreen = ({ navigation }) => {
                 activityChannel !== 'all' ||
                 activityMinUnread !== '0' ||
                 activitySortBy !== 'recent') && (
-                <View style={styles.quickFilterActiveSummary}>
-                  <Text style={styles.quickFilterActiveTitle}>
-                    Active Filters:
-                  </Text>
-                  <View style={styles.quickFilterActiveChips}>
-                    {activityQuickSearch && (
-                      <TouchableOpacity
-                        style={styles.quickFilterActiveChip}
-                        onPress={() => setActivityQuickSearch('')}
-                      >
-                        <Text style={styles.quickFilterActiveChipText}>
-                          Search: {activityQuickSearch}
-                        </Text>
-                        <View>
-                          <Image
-                            source={require('../../asset/close.png')}
-                            style={{
-                              width: 14,
-                              height: 14,
-                              resizeMode: 'contain',
-                              tintColor: '#666',
-                            }}
-                          />
-                        </View>
-                      </TouchableOpacity>
-                    )}
-                    {activityReadStatus !== 'all' && (
-                      <TouchableOpacity
-                        style={styles.quickFilterActiveChip}
-                        onPress={() => setActivityReadStatus('all')}
-                      >
-                        <Text style={styles.quickFilterActiveChipText}>
-                          Read:{' '}
-                          {
-                            readStatusOptions.find(
-                              o => o.id === activityReadStatus,
-                            )?.label
-                          }
-                        </Text>
-                        <View>
-                          <Image
-                            source={require('../../asset/close.png')}
-                            style={{
-                              width: 14,
-                              height: 14,
-                              resizeMode: 'contain',
-                              tintColor: '#666',
-                            }}
-                          />
-                        </View>
-                      </TouchableOpacity>
-                    )}
-                    {activityRole !== 'all' && (
-                      <TouchableOpacity
-                        style={styles.quickFilterActiveChip}
-                        onPress={() => setActivityRole('all')}
-                      >
-                        <Text style={styles.quickFilterActiveChipText}>
-                          Role:{' '}
-                          {roleOptions.find(o => o.id === activityRole)?.label}
-                        </Text>
-                        <View>
-                          <Image
-                            source={require('../../asset/close.png')}
-                            style={{
-                              width: 14,
-                              height: 14,
-                              resizeMode: 'contain',
-                              tintColor: '#666',
-                            }}
-                          />
-                        </View>
-                      </TouchableOpacity>
-                    )}
-                    {activityThread !== 'all' && (
-                      <TouchableOpacity
-                        style={styles.quickFilterActiveChip}
-                        onPress={() => setActivityThread('all')}
-                      >
-                        <Text style={styles.quickFilterActiveChipText}>
-                          Thread:{' '}
-                          {
-                            threadOptions.find(o => o.id === activityThread)
-                              ?.label
-                          }
-                        </Text>
-                        <View>
-                          <Image
-                            source={require('../../asset/close.png')}
-                            style={{
-                              width: 14,
-                              height: 14,
-                              resizeMode: 'contain',
-                              tintColor: '#666',
-                            }}
-                          />
-                        </View>
-                      </TouchableOpacity>
-                    )}
-                    {activityChannel !== 'all' && (
-                      <TouchableOpacity
-                        style={styles.quickFilterActiveChip}
-                        onPress={() => setActivityChannel('all')}
-                      >
-                        <Text style={styles.quickFilterActiveChipText}>
-                          Channel:{' '}
-                          {
-                            channelOptions.find(o => o.id === activityChannel)
-                              ?.label
-                          }
-                        </Text>
-                        <View>
-                          <Image
-                            source={require('../../asset/close.png')}
-                            style={{
-                              width: 14,
-                              height: 14,
-                              resizeMode: 'contain',
-                              tintColor: '#666',
-                            }}
-                          />
-                        </View>
-                      </TouchableOpacity>
-                    )}
-                    {activityMinUnread !== '0' && (
-                      <TouchableOpacity
-                        style={styles.quickFilterActiveChip}
-                        onPress={() => setActivityMinUnread('0')}
-                      >
-                        <Text style={styles.quickFilterActiveChipText}>
-                          Min. Unread:{' '}
-                          {
-                            minUnreadOptions.find(
-                              o => o.id === activityMinUnread,
-                            )?.label
-                          }
-                        </Text>
-                        <View>
-                          <Image
-                            source={require('../../asset/close.png')}
-                            style={{
-                              width: 14,
-                              height: 14,
-                              resizeMode: 'contain',
-                              tintColor: '#666',
-                            }}
-                          />
-                        </View>
-                      </TouchableOpacity>
-                    )}
-                    {activitySortBy !== 'recent' && (
-                      <TouchableOpacity
-                        style={styles.quickFilterActiveChip}
-                        onPress={() => setActivitySortBy('recent')}
-                      >
-                        <Text style={styles.quickFilterActiveChipText}>
-                          Sort:{' '}
-                          {
-                            sortOptions.find(o => o.id === activitySortBy)
-                              ?.label
-                          }
-                        </Text>
-                        <View>
-                          <Image
-                            source={require('../../asset/close.png')}
-                            style={{
-                              width: 14,
-                              height: 14,
-                              resizeMode: 'contain',
-                              tintColor: '#666',
-                            }}
-                          />
-                        </View>
-                      </TouchableOpacity>
-                    )}
+                  <View style={styles.quickFilterActiveSummary}>
+                    <Text style={styles.quickFilterActiveTitle}>
+                      Active Filters:
+                    </Text>
+                    <View style={styles.quickFilterActiveChips}>
+                      {activityQuickSearch && (
+                        <TouchableOpacity
+                          style={styles.quickFilterActiveChip}
+                          onPress={() => setActivityQuickSearch('')}
+                        >
+                          <Text style={styles.quickFilterActiveChipText}>
+                            Search: {activityQuickSearch}
+                          </Text>
+                          <View>
+                            <Image
+                              source={require('../../asset/close.png')}
+                              style={{
+                                width: 14,
+                                height: 14,
+                                resizeMode: 'contain',
+                                tintColor: '#666',
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      )}
+                      {activityReadStatus !== 'all' && (
+                        <TouchableOpacity
+                          style={styles.quickFilterActiveChip}
+                          onPress={() => setActivityReadStatus('all')}
+                        >
+                          <Text style={styles.quickFilterActiveChipText}>
+                            Read:{' '}
+                            {
+                              readStatusOptions.find(
+                                o => o.id === activityReadStatus,
+                              )?.label
+                            }
+                          </Text>
+                          <View>
+                            <Image
+                              source={require('../../asset/close.png')}
+                              style={{
+                                width: 14,
+                                height: 14,
+                                resizeMode: 'contain',
+                                tintColor: '#666',
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      )}
+                      {activityRole !== 'all' && (
+                        <TouchableOpacity
+                          style={styles.quickFilterActiveChip}
+                          onPress={() => setActivityRole('all')}
+                        >
+                          <Text style={styles.quickFilterActiveChipText}>
+                            Role:{' '}
+                            {roleOptions.find(o => o.id === activityRole)?.label}
+                          </Text>
+                          <View>
+                            <Image
+                              source={require('../../asset/close.png')}
+                              style={{
+                                width: 14,
+                                height: 14,
+                                resizeMode: 'contain',
+                                tintColor: '#666',
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      )}
+                      {activityThread !== 'all' && (
+                        <TouchableOpacity
+                          style={styles.quickFilterActiveChip}
+                          onPress={() => setActivityThread('all')}
+                        >
+                          <Text style={styles.quickFilterActiveChipText}>
+                            Thread:{' '}
+                            {
+                              threadOptions.find(o => o.id === activityThread)
+                                ?.label
+                            }
+                          </Text>
+                          <View>
+                            <Image
+                              source={require('../../asset/close.png')}
+                              style={{
+                                width: 14,
+                                height: 14,
+                                resizeMode: 'contain',
+                                tintColor: '#666',
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      )}
+                      {activityChannel !== 'all' && (
+                        <TouchableOpacity
+                          style={styles.quickFilterActiveChip}
+                          onPress={() => setActivityChannel('all')}
+                        >
+                          <Text style={styles.quickFilterActiveChipText}>
+                            Channel:{' '}
+                            {
+                              channelOptions.find(o => o.id === activityChannel)
+                                ?.label
+                            }
+                          </Text>
+                          <View>
+                            <Image
+                              source={require('../../asset/close.png')}
+                              style={{
+                                width: 14,
+                                height: 14,
+                                resizeMode: 'contain',
+                                tintColor: '#666',
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      )}
+                      {activityMinUnread !== '0' && (
+                        <TouchableOpacity
+                          style={styles.quickFilterActiveChip}
+                          onPress={() => setActivityMinUnread('0')}
+                        >
+                          <Text style={styles.quickFilterActiveChipText}>
+                            Min. Unread:{' '}
+                            {
+                              minUnreadOptions.find(
+                                o => o.id === activityMinUnread,
+                              )?.label
+                            }
+                          </Text>
+                          <View>
+                            <Image
+                              source={require('../../asset/close.png')}
+                              style={{
+                                width: 14,
+                                height: 14,
+                                resizeMode: 'contain',
+                                tintColor: '#666',
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      )}
+                      {activitySortBy !== 'recent' && (
+                        <TouchableOpacity
+                          style={styles.quickFilterActiveChip}
+                          onPress={() => setActivitySortBy('recent')}
+                        >
+                          <Text style={styles.quickFilterActiveChipText}>
+                            Sort:{' '}
+                            {
+                              sortOptions.find(o => o.id === activitySortBy)
+                                ?.label
+                            }
+                          </Text>
+                          <View>
+                            <Image
+                              source={require('../../asset/close.png')}
+                              style={{
+                                width: 14,
+                                height: 14,
+                                resizeMode: 'contain',
+                                tintColor: '#666',
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                   </View>
-                </View>
-              )}
+                )}
 
               <View style={styles.quickFilterActions}>
                 <TouchableOpacity
@@ -5303,8 +5579,8 @@ const DashbaordScreen = ({ navigation }) => {
               </View>
             </ScrollView>
           </View>
-        </View>
-      </Modal>
+        </KeyboardAvoidingView>
+      </AppModal>
     );
   };
 
@@ -5400,6 +5676,7 @@ const DashbaordScreen = ({ navigation }) => {
               navigation.navigate('GroupChat', {
                 id: groupToOpen.id,
                 senderId: groupToOpen.id,
+                myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                 name: groupToOpen.name || groupToOpen.group_name,
                 userName: groupToOpen.name || groupToOpen.group_name,
                 group_id: groupToOpen.group_id,
@@ -5417,6 +5694,7 @@ const DashbaordScreen = ({ navigation }) => {
 
           // Individual conversation: same behavior as renderMessageItem
           navigation.navigate('UserChatPage', {
+            myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
             senderId: item.sender_id || item.senderId,
             userName:
               item.sender_name ||
@@ -5614,11 +5892,13 @@ const DashbaordScreen = ({ navigation }) => {
           if (isGroup) {
             navigation.navigate('GroupChat', {
               senderId: item.id,
+              myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
               userName: item.name,
               users: item.users || [],
             });
           } else {
             navigation.navigate('UserChatPage', {
+              myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
               senderId: item.sender_id,
               userName: item.sender_name || item.user_name,
               userImage: item.sender_profile_picture,
@@ -5656,9 +5936,8 @@ const DashbaordScreen = ({ navigation }) => {
               <Text style={[styles.tagText, getTagTextStyle(item.tag)]}>
                 {/* {item.tag} */}
                 {item.user_type === 'Clients'
-                  ? `${item.sub_details || ''}${
-                      item.sub_details && item.tag ? ' • ' : ''
-                    }${item.tag || ''}`
+                  ? `${item.sub_details || ''}${item.sub_details && item.tag ? ' • ' : ''
+                  }${item.tag || ''}`
                   : item.tag}
               </Text>
             </View>
@@ -5674,6 +5953,8 @@ const DashbaordScreen = ({ navigation }) => {
                   ]}
                   onPress={() => {
                     navigation.navigate('UserChatPage', {
+                      myUserId:
+                        profileInfo?.id || profileInfo?.user_id || '2467',
                       senderId: item.sender_id,
                       userName: item.sender_name || item.user_name,
                       userImage: item.sender_profile_picture,
@@ -5710,6 +5991,8 @@ const DashbaordScreen = ({ navigation }) => {
                   style={[styles.userIconSmall]}
                   onPress={() => {
                     navigation.navigate('UserChatPage', {
+                      myUserId:
+                        profileInfo?.id || profileInfo?.user_id || '2467',
                       senderId: item.sender_id,
                       userName: item.sender_name || item.user_name,
                       userImage: item.sender_profile_picture,
@@ -5743,7 +6026,7 @@ const DashbaordScreen = ({ navigation }) => {
               )}
               <TouchableOpacity
                 style={[styles.userIconSmall, { backgroundColor: '#4CAF5020' }]}
-                onPress={() => openModal('dial')}
+                onPress={() => handleOpenUserCallModal(item)}
               >
                 <Image
                   source={require('../../asset/circle-call.png')}
@@ -5759,6 +6042,8 @@ const DashbaordScreen = ({ navigation }) => {
                   style={[styles.userIconSmall]}
                   onPress={() => {
                     navigation.navigate('UserChatPage', {
+                      myUserId:
+                        profileInfo?.id || profileInfo?.user_id || '2467',
                       senderId: item.sender_id,
                       userName: item.sender_name || item.user_name,
                       userImage: item.sender_profile_picture,
@@ -5794,6 +6079,7 @@ const DashbaordScreen = ({ navigation }) => {
                 style={[styles.userIconSmall]}
                 onPress={() => {
                   navigation.navigate('UserChatPage', {
+                    myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                     senderId: item.sender_id,
                     userName: item.sender_name || item.user_name,
                     userImage: item.sender_profile_picture,
@@ -6070,6 +6356,8 @@ const DashbaordScreen = ({ navigation }) => {
             keyExtractor={item => item.id}
             extraData={activitySortBy}
             showsVerticalScrollIndicator={true}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
             contentContainerStyle={styles.activityListContent}
             style={styles.activityFlatList}
           />
@@ -6103,7 +6391,7 @@ const DashbaordScreen = ({ navigation }) => {
   };
 
   const renderEmailHistoryModal = () => (
-    <Modal
+    <AppModal
       visible={showEmailHistory}
       transparent
       animationType="slide"
@@ -6183,11 +6471,11 @@ const DashbaordScreen = ({ navigation }) => {
           </View>
         </View>
       </View>
-    </Modal>
+    </AppModal>
   );
 
   const renderSignatureModal = () => (
-    <Modal
+    <AppModal
       visible={showSignatureModal}
       transparent
       animationType="slide"
@@ -6279,21 +6567,22 @@ const DashbaordScreen = ({ navigation }) => {
           </View>
         </View>
       </View>
-    </Modal>
+    </AppModal>
   );
 
   const renderAddSignatureModal = () => (
-    <Modal
+    <AppModal
       visible={showAddSignatureModal}
       transparent
       animationType="slide"
       onRequestClose={() => setShowAddSignatureModal(false)}
     >
-      <View
+      <KeyboardAvoidingView
         style={[
           styles.dialModalContainer,
           { paddingTop: topInset + 12 },
         ]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <View style={styles.dialModalContent}>
           <View style={styles.dialModalHeader}>
@@ -6315,7 +6604,14 @@ const DashbaordScreen = ({ navigation }) => {
             </TouchableOpacity>
           </View>
 
-          <View style={styles.addSignatureContainer}>
+          <ScrollView
+            style={styles.addSignatureScroll}
+            contentContainerStyle={styles.addSignatureContainer}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+          >
             <View style={styles.formGroup}>
               <Text style={styles.formLabel}>Signature Name</Text>
               <TextInput
@@ -6369,14 +6665,14 @@ const DashbaordScreen = ({ navigation }) => {
                 )}
               </TouchableOpacity>
             </View>
-          </View>
+          </ScrollView>
         </View>
-      </View>
-    </Modal>
+      </KeyboardAvoidingView>
+    </AppModal>
   );
 
   const renderDashboardModal = () => (
-    <Modal
+    <AppModal
       visible={showDashboardModal}
       transparent
       animationType="slide"
@@ -6464,8 +6760,8 @@ const DashbaordScreen = ({ navigation }) => {
                     {option.id === 'dashboard'
                       ? 'Go to main dashboard'
                       : option.id === 'tutorial'
-                      ? 'Learn how to use LeafCom'
-                      : 'Frequently asked questions'}
+                        ? 'Learn how to use LeafCom'
+                        : 'Frequently asked questions'}
                   </Text>
                 </View>
 
@@ -6483,11 +6779,11 @@ const DashbaordScreen = ({ navigation }) => {
           </View>
         </View>
       </View>
-    </Modal>
+    </AppModal>
   );
 
   const renderContactFilterModal = () => (
-    <Modal
+    <AppModal
       visible={showContactFilter}
       transparent
       animationType="fade"
@@ -6543,7 +6839,7 @@ const DashbaordScreen = ({ navigation }) => {
                     style={[
                       styles.userTypeChipText,
                       selectedUserType === type.id &&
-                        styles.userTypeChipTextActive,
+                      styles.userTypeChipTextActive,
                     ]}
                   >
                     {type.name}
@@ -6571,7 +6867,7 @@ const DashbaordScreen = ({ navigation }) => {
                         style={[
                           styles.subTypeChipText,
                           selectedSubType === sub &&
-                            styles.subTypeChipTextActive,
+                          styles.subTypeChipTextActive,
                         ]}
                       >
                         {sub}
@@ -6591,24 +6887,30 @@ const DashbaordScreen = ({ navigation }) => {
           </View>
         </View>
       </TouchableOpacity>
-    </Modal>
+    </AppModal>
   );
 
   const renderDialModal = () => (
-    <Modal
+    <AppModal
       visible={showDialModal}
       transparent
       animationType="slide"
       onRequestClose={() => {
+        if (countryModalVisible) {
+          setCountryModalVisible(false);
+          setCountrySearch('');
+          return;
+        }
         setShowDialModal(false);
         setActiveTab('directory');
       }}
     >
-      <View
+      <KeyboardAvoidingView
         style={[
           styles.dialModalContainer,
           { paddingTop: topInset + 12 },
         ]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <View style={styles.dialModalContent}>
           <View style={styles.dialModalHeader}>
@@ -6671,7 +6973,14 @@ const DashbaordScreen = ({ navigation }) => {
           </View>
 
           {dialTab === 'number' ? (
-            <View style={styles.dialNumberContainer}>
+            <ScrollView
+              style={styles.dialNumberScroll}
+              contentContainerStyle={styles.dialNumberContainer}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+              automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+            >
               <View style={styles.phoneInputContainer}>
                 <TouchableOpacity
                   style={styles.countrySelector}
@@ -6729,7 +7038,7 @@ const DashbaordScreen = ({ navigation }) => {
                   )}
                 </TouchableOpacity>
               </View>
-            </View>
+            </ScrollView>
           ) : (
             <View style={styles.contactsContainer}>
               <View style={styles.contactSearchContainer}>
@@ -6831,8 +7140,9 @@ const DashbaordScreen = ({ navigation }) => {
             </View>
           )}
         </View>
-      </View>
-    </Modal>
+      </KeyboardAvoidingView>
+      {countryModalVisible && renderCountryPickerOverlay()}
+    </AppModal>
   );
 
   // const renderFilterModal = () => (
@@ -7113,7 +7423,7 @@ const DashbaordScreen = ({ navigation }) => {
   // );
 
   const renderFilterModal = () => (
-    <Modal
+    <AppModal
       visible={showFilterModal}
       transparent
       animationType="fade"
@@ -7150,7 +7460,7 @@ const DashbaordScreen = ({ navigation }) => {
                   style={[
                     styles.filterModalItem,
                     selectedCategory === cat.name &&
-                      styles.filterModalItemActive,
+                    styles.filterModalItemActive,
                   ]}
                   onPress={() => {
                     if (
@@ -7189,7 +7499,7 @@ const DashbaordScreen = ({ navigation }) => {
                         style={[
                           styles.filterModalItemText,
                           selectedCategory === cat.name &&
-                            styles.filterModalItemTextActive,
+                          styles.filterModalItemTextActive,
                         ]}
                       >
                         {cat.name}
@@ -7303,10 +7613,10 @@ const DashbaordScreen = ({ navigation }) => {
           />
         </View>
       </View>
-    </Modal>
+    </AppModal>
   );
   const renderTimeModal = () => (
-    <Modal
+    <AppModal
       visible={showTimeModal}
       transparent
       animationType="fade"
@@ -7342,7 +7652,7 @@ const DashbaordScreen = ({ navigation }) => {
                   (filter.id === 'unread'
                     ? showUnread
                     : selectedTimeFilter === filter.id) &&
-                    styles.filterModalItemActive,
+                  styles.filterModalItemActive,
                 ]}
                 onPress={() => {
                   handleTimeFilterPress(filter.id);
@@ -7372,7 +7682,7 @@ const DashbaordScreen = ({ navigation }) => {
                       (filter.id === 'unread'
                         ? showUnread
                         : selectedTimeFilter === filter.id) &&
-                        styles.filterModalItemTextActive,
+                      styles.filterModalItemTextActive,
                     ]}
                   >
                     {getFilterName(filter.id)}
@@ -7405,7 +7715,7 @@ const DashbaordScreen = ({ navigation }) => {
           </View>
         </View>
       </TouchableOpacity>
-    </Modal>
+    </AppModal>
   );
 
   const renderEmailSection = () => (
@@ -7417,6 +7727,7 @@ const DashbaordScreen = ({ navigation }) => {
             contentContainerStyle={styles.emailFormContent}
             showsVerticalScrollIndicator={true}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
             nestedScrollEnabled={true}
             bounces={true}
           >
@@ -7603,7 +7914,7 @@ const DashbaordScreen = ({ navigation }) => {
   );
 
   const renderSideNav = () => (
-    <Modal
+    <AppModal
       visible={showSideNav}
       transparent
       animationType="slide"
@@ -7781,11 +8092,11 @@ const DashbaordScreen = ({ navigation }) => {
           </TouchableOpacity>
         </View>
       </TouchableOpacity>
-    </Modal>
+    </AppModal>
   );
 
   const rendertutorialModal = () => (
-    <Modal
+    <AppModal
       visible={showTutorialModal}
       animationType="slide"
       transparent={false}
@@ -7841,7 +8152,7 @@ const DashbaordScreen = ({ navigation }) => {
           )}
         />
       </View>
-    </Modal>
+    </AppModal>
   );
 
   // ============================================================
@@ -8155,7 +8466,7 @@ const DashbaordScreen = ({ navigation }) => {
                 style={[
                   styles.filterIconButton,
                   (showUnread || selectedTimeFilter !== 'Recent') &&
-                    styles.activeFilterIcon,
+                  styles.activeFilterIcon,
                 ]}
                 onPress={() => openModal('time')}
               >
@@ -8175,7 +8486,7 @@ const DashbaordScreen = ({ navigation }) => {
                   style={[
                     styles.filterIconLabel,
                     (showUnread || selectedTimeFilter !== 'Recent') &&
-                      styles.activeFilterLabel,
+                    styles.activeFilterLabel,
                   ]}
                 >
                   {getFilterName(selectedTimeFilter)}
@@ -8188,6 +8499,8 @@ const DashbaordScreen = ({ navigation }) => {
               renderItem={renderUserItem}
               keyExtractor={item => item.id}
               showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
               contentContainerStyle={styles.userList}
               ListFooterComponent={
                 hasMorePages ? (
@@ -8245,6 +8558,115 @@ const DashbaordScreen = ({ navigation }) => {
     );
   };
 
+  const renderCountryPickerOverlay = () => (
+    <View style={styles.inModalOverlay}>
+      <KeyboardAvoidingView
+        style={[
+          styles.countryModalOverlay,
+          { paddingTop: topInset + 12 },
+        ]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={styles.countryModalContainer}>
+          <View style={styles.countryModalHeader}>
+            <Text style={styles.countryModalTitle}>Select Country</Text>
+
+            <TouchableOpacity
+              onPress={() => {
+                setCountryModalVisible(false);
+                setCountrySearch('');
+              }}
+            >
+              <Text style={styles.countryModalClose}>✕</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.countrySearchContainer}>
+            <Image
+              source={require('../../asset/search.png')}
+              style={styles.countrySearchIcon}
+            />
+
+            <TextInput
+              style={styles.countrySearchInput}
+              placeholder="Search country or dial code..."
+              placeholderTextColor="#999"
+              value={countrySearch}
+              onChangeText={setCountrySearch}
+              autoCorrect={false}
+            />
+
+            {countrySearch.length > 0 && (
+              <TouchableOpacity onPress={() => setCountrySearch('')}>
+                <Text style={styles.countrySearchClear}>✕</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {countryLoading ? (
+            <ActivityIndicator
+              size="large"
+              color="#76577F"
+              style={{ marginVertical: 30 }}
+            />
+          ) : (
+            <FlatList
+              data={countryCodes.filter(item => {
+                const search = countrySearch.trim().toLowerCase();
+
+                if (!search) return true;
+
+                return (
+                  item.name?.toLowerCase().includes(search) ||
+                  item.country_code?.toLowerCase().includes(search) ||
+                  String(item.country_phone_code || '')
+                    .toLowerCase()
+                    .includes(search)
+                );
+              })}
+              keyExtractor={item => String(item.id)}
+              keyboardShouldPersistTaps="handled"
+              initialNumToRender={15}
+              renderItem={({ item }) => {
+                const isSelected =
+                  selectedCountryCode === item.country_code &&
+                  selectedCountry === item.country_phone_code;
+
+                return (
+                  <TouchableOpacity
+                    style={[
+                      styles.countryItem,
+                      isSelected && styles.selectedCountryItem,
+                    ]}
+                    onPress={() => handleCountrySelect(item)}
+                    activeOpacity={0.7}
+                  >
+                    <View style={styles.countryItemDetails}>
+                      <Text style={styles.countryItemName}>{item.name}</Text>
+
+                      <Text style={styles.countryItemISO}>
+                        {item.country_code}
+                      </Text>
+                    </View>
+
+                    <Text style={styles.countryItemPhoneCode}>
+                      {item.country_phone_code}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              }}
+              ListEmptyComponent={
+                <Text style={styles.emptyCountryText}>
+                  No countries available.
+                </Text>
+              }
+            />
+          )}
+        </View>
+      </KeyboardAvoidingView>
+    </View>
+  );
+
   // ============================================================
   // MAIN RENDER
   // ============================================================
@@ -8258,16 +8680,34 @@ const DashbaordScreen = ({ navigation }) => {
   }
   return (
     <View style={styles.container}>
-      {renderTopBar()}
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={0}
+        enabled={
+          !showDialModal &&
+          !showWhatsAppModal &&
+          !showMessageModal &&
+          !showAddSignatureModal &&
+          !showActivityQuickFilterModal &&
+          !showCallModal &&
+          !showInCallModal &&
+          !showMessageSidebar &&
+          !showSideNav &&
+          !countryModalVisible &&
+          !faqVisible
+        }
+      >
+        {renderTopBar()}
+
+        {renderBodyContent()}
+      </KeyboardAvoidingView>
+
+      {!isKeyboardVisible && renderBottomFixedIcons()}
 
       {renderSideNav()}
       {renderMessageSidebar()}
       {rendertutorialModal()}
-
-      {renderBodyContent()}
-
-      {renderBottomFixedIcons()}
-
       {renderFilterModal()}
       {renderTimeModal()}
       {renderDialModal()}
@@ -8291,45 +8731,38 @@ const DashbaordScreen = ({ navigation }) => {
       {renderActivityTimeModal()}
       {renderActivityQuickFilterModal()}
 
-      <Modal
-        visible={countryModalVisible}
+      <AppModal
+        visible={showCallModal}
         transparent
         animationType="slide"
-        onRequestClose={() => setCountryModalVisible(false)}
+        statusBarTranslucent
+        onRequestClose={() => setShowCallModal(false)}
       >
-        <View style={styles.countryModalOverlay}>
-          <View style={styles.countryModalContainer}>
-            <View style={styles.countryModalHeader}>
-              <Text style={styles.countryModalTitle}>Select Country</Text>
+        <View style={styles.callModalOverlay}>
+          <TouchableWithoutFeedback onPress={() => setShowCallModal(false)}>
+            <View style={styles.callModalBackdrop} />
+          </TouchableWithoutFeedback>
 
-              <TouchableOpacity onPress={() => setCountryModalVisible(false)}>
-                <Text style={styles.countryModalClose}>✕</Text>
+          <View style={styles.callModalContainer}>
+            <View style={styles.callModalHeader}>
+              <View>
+                <Text style={styles.callModalTitle}>Select Contact</Text>
+
+                <Text style={styles.callModalSubtitle}>
+                  Choose a phone number to call
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                onPress={() => setShowCallModal(false)}
+                style={styles.callCloseButton}
+                activeOpacity={0.7}
+              >
+                <Text style={styles.callCloseText}>✕</Text>
               </TouchableOpacity>
             </View>
 
-            <View style={styles.countrySearchContainer}>
-              <Image
-                source={require('../../asset/search.png')}
-                style={styles.countrySearchIcon}
-              />
-
-              <TextInput
-                style={styles.countrySearchInput}
-                placeholder="Search country or dial code..."
-                placeholderTextColor="#999"
-                value={countrySearch}
-                onChangeText={setCountrySearch}
-                autoCorrect={false}
-              />
-
-              {countrySearch.length > 0 && (
-                <TouchableOpacity onPress={() => setCountrySearch('')}>
-                  <Text style={styles.countrySearchClear}>✕</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {countryLoading ? (
+            {isLoadingCallContacts ? (
               <ActivityIndicator
                 size="large"
                 color="#76577F"
@@ -8337,62 +8770,85 @@ const DashbaordScreen = ({ navigation }) => {
               />
             ) : (
               <FlatList
-                data={countryCodes.filter(item => {
-                  const search = countrySearch.trim().toLowerCase();
-
-                  if (!search) return true;
-
-                  return (
-                    item.name?.toLowerCase().includes(search) ||
-                    item.country_code?.toLowerCase().includes(search) ||
-                    String(item.country_phone_code || '')
-                      .toLowerCase()
-                      .includes(search)
-                  );
-                })}
+                data={callContacts}
                 keyExtractor={item => String(item.id)}
                 keyboardShouldPersistTaps="handled"
-                initialNumToRender={15}
+                showsVerticalScrollIndicator={false}
+                ListEmptyComponent={
+                  <Text style={styles.callEmptyText}>
+                    No phone numbers available.
+                  </Text>
+                }
                 renderItem={({ item }) => {
                   const isSelected =
-                    selectedCountryCode === item.country_code &&
-                    selectedCountry === item.country_phone_code;
+                    String(selectedCallContact?.id) === String(item.id);
 
                   return (
                     <TouchableOpacity
                       style={[
-                        styles.countryItem,
-                        isSelected && styles.selectedCountryItem,
+                        styles.callContactItem,
+                        isSelected && styles.callContactItemSelected,
                       ]}
-                      onPress={() => handleCountrySelect(item)}
-                      activeOpacity={0.7}
+                      onPress={() => setSelectedCallContact(item)}
+                      activeOpacity={0.75}
                     >
-                      <View style={styles.countryItemDetails}>
-                        <Text style={styles.countryItemName}>{item.name}</Text>
-
-                        <Text style={styles.countryItemISO}>
-                          {item.country_code}
+                      <View style={styles.callContactAvatar}>
+                        <Text style={styles.callContactAvatarText}>
+                          {(item.name || 'C').charAt(0).toUpperCase()}
                         </Text>
                       </View>
 
-                      <Text style={styles.countryItemPhoneCode}>
-                        {item.country_phone_code}
-                      </Text>
+                      <View style={styles.callContactInfo}>
+                        <Text style={styles.callContactName}>
+                          {item.name || 'Unnamed Contact'}
+                        </Text>
+
+                        {!!item.role && (
+                          <Text style={styles.callContactRole}>{item.role}</Text>
+                        )}
+
+                        <Text style={styles.callContactNumber}>
+                          {item.phoneNumber}
+                        </Text>
+                      </View>
+
+                      <View style={styles.callRadioOuter}>
+                        {isSelected && <View style={styles.callRadioInner} />}
+                      </View>
                     </TouchableOpacity>
                   );
                 }}
-                ListEmptyComponent={
-                  <Text style={styles.emptyCountryText}>
-                    No countries available.
-                  </Text>
-                }
               />
             )}
+
+            <TouchableOpacity
+              style={[
+                styles.startCallButton,
+                (!selectedCallContact || isCalling || isLoadingCallContacts) &&
+                styles.startCallButtonDisabled,
+              ]}
+              onPress={handleStartUserCall}
+              disabled={
+                !selectedCallContact || isCalling || isLoadingCallContacts
+              }
+              activeOpacity={0.8}
+            >
+              {isCalling ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <>
+                  <Text style={styles.startCallIcon}>☎</Text>
+                  <Text style={styles.startCallButtonText}>
+                    Call Selected Number
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
           </View>
         </View>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
         visible={showInCallModal}
         transparent
         animationType="fade"
@@ -8434,7 +8890,7 @@ const DashbaordScreen = ({ navigation }) => {
             </View>
           </View>
         </View>
-      </Modal>
+      </AppModal>
 
       <FAQModal visible={faqVisible} onClose={() => setFaqVisible(false)} />
     </View>
@@ -9670,6 +10126,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 30,
     borderTopRightRadius: 30,
     maxHeight: '100%',
+    flexShrink: 1,
     paddingBottom: 20,
   },
   dialModalHeader: {
@@ -9720,6 +10177,9 @@ const styles = StyleSheet.create({
   dialTabTextActive: {
     color: '#6C63FF',
     fontWeight: '600',
+  },
+  dialNumberScroll: {
+    flexShrink: 1,
   },
   dialNumberContainer: {
     padding: 20,
@@ -9800,6 +10260,7 @@ const styles = StyleSheet.create({
   contactsContainer: {
     padding: 20,
     maxHeight: SCREEN_HEIGHT * 0.55,
+    flexShrink: 1,
   },
   contactSearchContainer: {
     flexDirection: 'row',
@@ -9933,6 +10394,7 @@ const styles = StyleSheet.create({
   whatsappContainer: {
     padding: 20,
     maxHeight: SCREEN_HEIGHT * 0.7,
+    flexShrink: 1,
   },
   whatsappSearchContainer: {
     flexDirection: 'row',
@@ -10316,6 +10778,9 @@ const styles = StyleSheet.create({
     color: '#6C63FF',
     fontWeight: '500',
     fontFamily: 'sans-serif',
+  },
+  addSignatureScroll: {
+    flexShrink: 1,
   },
   addSignatureContainer: {
     padding: 20,
@@ -11120,10 +11585,16 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'flex-end',
   },
+  inModalOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 9999,
+    elevation: 9999,
+  },
 
   countryModalContainer: {
     backgroundColor: '#FFFFFF',
-    height: '75%',
+    flex: 1,
+    maxHeight: SCREEN_HEIGHT * 0.75,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     paddingBottom: 20,
@@ -11575,6 +12046,163 @@ const styles = StyleSheet.create({
     fontSize: 17,
     color: '#888',
     paddingLeft: 10,
+  },
+
+  callModalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+  },
+
+  callModalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+  },
+
+  callModalContainer: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 24,
+    paddingBottom: Platform.OS === 'ios' ? 32 : 22,
+    maxHeight: '75%',
+  },
+
+  callModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+
+  callModalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#222222',
+  },
+
+  callModalSubtitle: {
+    fontSize: 13,
+    color: '#777777',
+    marginTop: 5,
+  },
+
+  callCloseButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F1F1F5',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  callCloseText: {
+    fontSize: 17,
+    color: '#444444',
+  },
+
+  callContactItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#E8E8EE',
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+  },
+
+  callContactItemSelected: {
+    borderColor: '#76577F',
+    backgroundColor: '#F7F2FA',
+  },
+
+  callContactAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#E9DFF0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+
+  callContactAvatarText: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#76577F',
+  },
+
+  callContactInfo: {
+    flex: 1,
+  },
+
+  callContactName: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#252525',
+  },
+
+  callContactRole: {
+    fontSize: 12,
+    color: '#777777',
+    marginTop: 3,
+  },
+
+  callContactNumber: {
+    fontSize: 13,
+    color: '#555555',
+    marginTop: 4,
+  },
+
+  callRadioOuter: {
+    width: 21,
+    height: 21,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: '#76577F',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 10,
+  },
+
+  callRadioInner: {
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: '#76577F',
+  },
+
+  callEmptyText: {
+    textAlign: 'center',
+    color: '#777777',
+    paddingVertical: 30,
+  },
+
+  startCallButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#76577F',
+    paddingVertical: 15,
+    borderRadius: 12,
+    marginTop: 12,
+    gap: 9,
+  },
+
+  startCallButtonDisabled: {
+    opacity: 0.5,
+  },
+
+  startCallIcon: {
+    fontSize: 19,
+    color: '#FFFFFF',
+  },
+
+  startCallButtonText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });
 

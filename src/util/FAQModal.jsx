@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Modal,
   View,
   Text,
   StyleSheet,
@@ -10,7 +9,9 @@ import {
   ScrollView,
   Image,
   Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
+import AppModal from './AppModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const FAQ_DATA = [
@@ -389,14 +390,15 @@ const FAQModal = ({ visible, onClose }) => {
   };
 
   return (
-    <Modal
+    <AppModal
       visible={visible}
       transparent
       animationType="fade"
       statusBarTranslucent
       onRequestClose={handleClose}
     >
-      <View
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[
           styles.overlay,
           Platform.OS === 'ios' && {
@@ -516,8 +518,8 @@ const FAQModal = ({ visible, onClose }) => {
             </TouchableOpacity>
           </View>
         </View>
-      </View>
-    </Modal>
+      </KeyboardAvoidingView>
+    </AppModal>
   );
 };
 
@@ -534,7 +536,8 @@ const styles = StyleSheet.create({
 
   modalContainer: {
     width: '100%',
-    height: '94%',
+    flex: 1,
+    maxHeight: '94%',
     backgroundColor: '#E7EEF9',
     borderRadius: 10,
     overflow: 'hidden',
