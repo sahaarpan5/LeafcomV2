@@ -11,7 +11,6 @@ import {
   StatusBar,
   Animated,
   Dimensions,
-  Modal,
   Platform,
   TouchableWithoutFeedback,
   KeyboardAvoidingView,
@@ -20,6 +19,13 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
+import AppModal from '../../util/AppModal';
+import {
+  parseChatDate,
+  buildOptimisticMessage,
+  doesMessageMatchPayload,
+  mergeFirebaseWithOptimistic,
+} from '../../util/chatHelpers';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ref, onValue } from 'firebase/database';
@@ -34,6 +40,7 @@ import { getAuthToken } from '../../services/SecureTokenStorage';
 import {
   makeTelnyxCall,
   endTelnyxCall,
+  getCurrentTelnyxCall,
 } from '../../services/telnyxCallService';
 import WebView from 'react-native-webview';
 
@@ -107,7 +114,10 @@ const UserChatPage = ({ navigation, route }) => {
   const insets = useSafeAreaInsets();
   const topInset =
     Platform.OS === 'ios' ? insets.top : StatusBar.currentHeight || 24;
-  const MY_USER_ID = '2467';
+  const [myUserId, setMyUserId] = useState(
+    String(route?.params?.myUserId || '2467'),
+  );
+  const MY_USER_ID = myUserId;
 
   // Selected user ID.
   // Ideally pass this from Dashboard:
@@ -396,6 +406,9 @@ const UserChatPage = ({ navigation, route }) => {
   const emailAutoOpenedRef = useRef(false);
   const previousMessageIdsRef = useRef(null);
   const pendingIncomingMessageIdRef = useRef(null);
+  const optimisticMessagesRef = useRef([]);
+  const latestMessagesRef = useRef([]);
+  const shouldScrollToBottomRef = useRef(false);
 
   const initialScrollTimerRef = useRef(null);
 
@@ -409,7 +422,7 @@ const UserChatPage = ({ navigation, route }) => {
         setKeyboardHeight(e.endCoordinates.height);
         setIsKeyboardVisible(true);
         setTimeout(() => {
-          flatListRef.current?.scrollToEnd({ animated: true });
+          flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
         }, 100);
       },
     );
@@ -437,6 +450,89 @@ const UserChatPage = ({ navigation, route }) => {
     }));
   }, [route?.params?.userType, route?.params?.userTypeDetails]);
 
+  useEffect(() => {
+    if (route?.params?.myUserId) {
+      setMyUserId(String(route.params.myUserId));
+      return;
+    }
+
+    let isMounted = true;
+    const resolveMyUserId = async () => {
+      try {
+        const token = await getAuthToken();
+        if (!token) return;
+        const response = await axios.get(
+          'https://leafcom.us/backend/api/chat-application/profileInfo',
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json',
+            },
+          },
+        );
+        const resolvedId =
+          response.data?.user_info?.id || response.data?.user_info?.user_id;
+        if (isMounted && resolvedId != null && String(resolvedId).trim()) {
+          setMyUserId(String(resolvedId).trim());
+        }
+      } catch (error) {
+        // Keep default fallback user ID when profile lookup fails.
+      }
+    };
+
+    resolveMyUserId();
+    return () => {
+      isMounted = false;
+    };
+  }, [route?.params?.myUserId]);
+
+  useEffect(() => {
+    optimisticMessagesRef.current = [];
+  }, [selectedUserId]);
+
+  const capturePreSendKeys = () =>
+    new Set(latestMessagesRef.current.map(item => String(item.id)));
+
+  const appendOptimisticMessage = messageParams => {
+    const newMsg = buildOptimisticMessage({
+      ...messageParams,
+      senderId: MY_USER_ID,
+      receiverId: selectedUserId,
+    });
+    const preKeys = newMsg._preExistingKeys;
+
+    const alreadySyncedFromFirebase = latestMessagesRef.current.some(
+      msg =>
+        !msg._optimistic &&
+        !preKeys.has(String(msg.id)) &&
+        doesMessageMatchPayload(msg, newMsg, MY_USER_ID),
+    );
+
+    if (selectedFilter !== 'all' && selectedFilter !== newMsg.type) {
+      setSelectedFilter('all');
+    }
+
+    if (!alreadySyncedFromFirebase) {
+      optimisticMessagesRef.current = [...optimisticMessagesRef.current, newMsg];
+      shouldScrollToBottomRef.current = true;
+
+      setMessages(prevMessages => {
+        const next = [...prevMessages, newMsg].sort(
+          (a, b) => a.dateTime.getTime() - b.dateTime.getTime(),
+        );
+        latestMessagesRef.current = next;
+        return next;
+      });
+    }
+
+    requestAnimationFrame(() => {
+      flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+    });
+    setTimeout(() => {
+      flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+    }, 100);
+  };
+
   // ============================================================
   // LOAD CHAT MESSAGES FROM FIREBASE
   // ============================================================
@@ -459,18 +555,12 @@ const UserChatPage = ({ navigation, route }) => {
     const loadChatMessages = () => {
       try {
         if (!selectedUserId) {
-          setMessages([]);
+          setMessages(optimisticMessagesRef.current);
           setIsLoadingMessages(false);
           return;
         }
 
         const chatPath = `leafnet_chat_records/User_${MY_USER_ID}_${selectedUserId}_2`;
-
-        console.log('====================================');
-        console.log('CHAT FIREBASE PATH:', chatPath);
-        console.log('MY USER ID:', MY_USER_ID);
-        console.log('SELECTED USER ID:', selectedUserId);
-        console.log('====================================');
 
         const chatRef = ref(database, chatPath);
 
@@ -479,16 +569,12 @@ const UserChatPage = ({ navigation, route }) => {
           snapshot => {
             try {
               if (!snapshot.exists()) {
-                console.log('No chat messages found');
-
-                setMessages([]);
+                setMessages(optimisticMessagesRef.current);
                 setIsLoadingMessages(false);
                 return;
               }
 
               const firebaseData = snapshot.val();
-
-              console.log('FIREBASE CHAT DATA:', firebaseData);
 
               const firebaseMessages = Object.entries(firebaseData || {}).map(
                 ([firebaseKey, item]) => {
@@ -496,25 +582,11 @@ const UserChatPage = ({ navigation, route }) => {
 
                   const receiverId = String(item.receiver_id ?? '');
 
-                  // ========================================
-                  // IMPORTANT
-                  // If sender_id is my ID -> RIGHT SIDE
-                  // Otherwise -> LEFT SIDE
-                  // ========================================
-
                   const isMe = senderId === MY_USER_ID;
-
-                  // ========================================
-                  // MESSAGE TYPE
-                  // ========================================
 
                   const messageType = String(item.type || 'inapp')
                     .trim()
                     .toLowerCase();
-
-                  // ========================================
-                  // DATE TIME
-                  // ========================================
 
                   const dateTime =
                     item.dateTime || `${item.date || ''} ${item.time || ''}`;
@@ -537,7 +609,7 @@ const UserChatPage = ({ navigation, route }) => {
                     type: messageType,
 
                     // Firebase datetime
-                    dateTime: dateTime ? new Date(dateTime) : new Date(),
+                    dateTime: parseChatDate(dateTime),
 
                     // Original Firebase date/time
                     firebaseDateTime: item.dateTime || '',
@@ -596,8 +668,6 @@ const UserChatPage = ({ navigation, route }) => {
                 (a, b) => a.dateTime.getTime() - b.dateTime.getTime(),
               );
 
-              console.log('FINAL CHAT MESSAGES:', firebaseMessages);
-
               // ========================================
               // UPDATE HEADER USER
               // ========================================
@@ -638,8 +708,6 @@ const UserChatPage = ({ navigation, route }) => {
                 });
               }
 
-              // setMessages(firebaseMessages);
-
               // ========================================
               // DETECT NEW INCOMING MESSAGE
               // ========================================
@@ -658,13 +726,9 @@ const UserChatPage = ({ navigation, route }) => {
                 );
 
                 if (newIncomingMessages.length > 0) {
-                  // Get the latest newly received message
                   const latestIncomingMessage =
                     newIncomingMessages[newIncomingMessages.length - 1];
 
-                  console.log('NEW INCOMING MESSAGE:', latestIncomingMessage);
-
-                  // Store ID until FlatList finishes rendering
                   pendingIncomingMessageIdRef.current = String(
                     latestIncomingMessage.id,
                   );
@@ -674,34 +738,39 @@ const UserChatPage = ({ navigation, route }) => {
               // Save current IDs for next Firebase update
               previousMessageIdsRef.current = currentMessageIds;
 
-              // Update chat messages
-              setMessages(firebaseMessages);
-              // setIsLoadingMessages(false);
+              const { mergedMessages, remainingOptimistic } =
+                mergeFirebaseWithOptimistic(
+                  firebaseMessages,
+                  optimisticMessagesRef.current,
+                  MY_USER_ID,
+                );
+              optimisticMessagesRef.current = remainingOptimistic;
+              latestMessagesRef.current = mergedMessages;
 
-              // // Scroll to latest message
-              // setTimeout(() => {
-              //   flatListRef.current?.scrollToEnd({
-              //     animated: true,
-              //   });
-              // }, 200);
+              setMessages(mergedMessages);
+              setIsLoadingMessages(false);
+              if (initialScrollTimerRef.current) {
+                clearTimeout(initialScrollTimerRef.current);
+                initialScrollTimerRef.current = null;
+              }
             } catch (error) {
               console.log('Error processing Firebase chat:', error);
 
-              setMessages([]);
+              setMessages(optimisticMessagesRef.current);
               setIsLoadingMessages(false);
             }
           },
           error => {
             console.log('Firebase chat listener error:', error);
 
-            setMessages([]);
+            setMessages(optimisticMessagesRef.current);
             setIsLoadingMessages(false);
           },
         );
       } catch (error) {
         console.log('Error loading Firebase chat:', error);
 
-        setMessages([]);
+        setMessages(optimisticMessagesRef.current);
         setIsLoadingMessages(false);
       }
     };
@@ -720,7 +789,7 @@ const UserChatPage = ({ navigation, route }) => {
         unsubscribe();
       }
     };
-  }, [selectedUserId]);
+  }, [selectedUserId, MY_USER_ID]);
 
   const messageTypes = [
     {
@@ -1802,6 +1871,7 @@ const UserChatPage = ({ navigation, route }) => {
         },
       });
     } catch (error) {
+      setShowInCallModal(false);
       console.log(
         'Telnyx call error:',
         error?.response?.data || error?.message || error,
@@ -2290,14 +2360,14 @@ const UserChatPage = ({ navigation, route }) => {
   // HELPER FUNCTIONS
   // ============================================================
   const formatTime = date =>
-    new Date(date).toLocaleTimeString('en-US', {
+    parseChatDate(date).toLocaleTimeString('en-US', {
       hour: '2-digit',
       minute: '2-digit',
       hour12: true,
     });
 
   const formatDate = date => {
-    const d = new Date(date);
+    const d = parseChatDate(date);
     const today = new Date();
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
@@ -2311,7 +2381,7 @@ const UserChatPage = ({ navigation, route }) => {
   };
 
   const formatFullDate = date =>
-    new Date(date).toLocaleDateString('en-US', {
+    parseChatDate(date).toLocaleDateString('en-US', {
       weekday: 'long',
       year: 'numeric',
       month: 'long',
@@ -2336,6 +2406,8 @@ const UserChatPage = ({ navigation, route }) => {
       return messages.filter(m => !m.isRead && m.senderId !== 'me');
     return messages.filter(m => m.type === selectedFilter);
   };
+
+  const getDisplayMessages = () => [...getFilteredMessages()].reverse();
 
   const getFormFullName = () => {
     const parts = [
@@ -2417,6 +2489,7 @@ const UserChatPage = ({ navigation, route }) => {
       // ============================
       // SEND EMAIL API
       // ============================
+      const preSendKeys = capturePreSendKeys();
       const response = await axios.post(
         'https://leafcom.us/backend/api/chat-application/sendUserEmail',
         payload,
@@ -2437,6 +2510,19 @@ const UserChatPage = ({ navigation, route }) => {
       // SUCCESS
       // ============================
       if (response.data?.success) {
+        const sentTo = selectedEmailTo.trim();
+        const sentSubject = composeSubject.trim();
+        const sentBody = composeBody.trim();
+
+        appendOptimisticMessage({
+          message: sentBody,
+          type: 'email',
+          emailTo: sentTo,
+          emailSubject: sentSubject,
+          emailBody: sentBody,
+          preExistingKeys: preSendKeys,
+        });
+
         // Clear compose fields
         setSelectedEmailTo('');
         setComposeSubject('');
@@ -2445,13 +2531,6 @@ const UserChatPage = ({ navigation, route }) => {
 
         // Close email compose modal
         setShowEmailComposeModal(false);
-
-        // Scroll to latest message
-        setTimeout(() => {
-          flatListRef.current?.scrollToEnd({
-            animated: true,
-          });
-        }, 200);
       } else {
         Alert.alert('Error', response.data?.message || 'Failed to send email.');
       }
@@ -2537,6 +2616,7 @@ const UserChatPage = ({ navigation, route }) => {
       // ============================
       // API CALL
       // ============================
+      const preSendKeys = capturePreSendKeys();
       const response = await axios.post(
         'https://leafcom.us/backend/api/chat-application/sendMessage',
         payload,
@@ -2557,15 +2637,16 @@ const UserChatPage = ({ navigation, route }) => {
       // SUCCESS
       // ============================
       if (response.data?.success) {
+        const sentSmsText = smsMessage.trim();
+        appendOptimisticMessage({
+          message: sentSmsText,
+          type: 'sms',
+          preExistingKeys: preSendKeys,
+        });
+
         setSmsMessage('');
 
         setShowSmsComposeModal(false);
-
-        setTimeout(() => {
-          flatListRef.current?.scrollToEnd({
-            animated: true,
-          });
-        }, 200);
       } else {
         Alert.alert('Error', response.data?.message || 'Failed to send SMS.');
       }
@@ -2677,6 +2758,7 @@ const UserChatPage = ({ navigation, route }) => {
       // API CALL
       // ============================
 
+      const preSendKeys = capturePreSendKeys();
       const response = await axios.post(
         'https://leafcom.us/backend/api/chat-application/sendMessage',
         payload,
@@ -2698,12 +2780,12 @@ const UserChatPage = ({ navigation, route }) => {
       // ============================
 
       if (response.data?.success) {
-        // Add message to local chat
-        setTimeout(() => {
-          flatListRef.current?.scrollToEnd({
-            animated: true,
-          });
-        }, 100);
+        const sentWhatsappText = whatsappMessage.trim();
+        appendOptimisticMessage({
+          message: sentWhatsappText,
+          type: 'whatsapp',
+          preExistingKeys: preSendKeys,
+        });
 
         // Clear WhatsApp fields
         setWhatsappMessage('');
@@ -2712,13 +2794,6 @@ const UserChatPage = ({ navigation, route }) => {
 
         // Close modal
         setShowWhatsappComposeModal(false);
-
-        // Scroll to latest message
-        setTimeout(() => {
-          flatListRef.current?.scrollToEnd({
-            animated: true,
-          });
-        }, 200);
       } else {
         Alert.alert(
           'Error',
@@ -2774,7 +2849,12 @@ const UserChatPage = ({ navigation, route }) => {
   };
 
   const handleSendSms = async () => {
-    if (!inputMessage.trim()) {
+    if (isSendingSms) {
+      return;
+    }
+
+    const trimmedMessage = inputMessage.trim();
+    if (!trimmedMessage) {
       Alert.alert('Missing Message', 'Please write a message before sending.');
       return;
     }
@@ -2796,12 +2876,13 @@ const UserChatPage = ({ navigation, route }) => {
 
       const payload = {
         receiver_id: Number(selectedUserId),
-        message: inputMessage.trim(),
+        message: trimmedMessage,
         type: 'inapp',
       };
 
       console.log('SEND MESSAGE PAYLOAD:', payload);
 
+      const preSendKeys = capturePreSendKeys();
       const response = await axios.post(
         'https://leafcom.us/backend/api/chat-application/sendMessage',
         payload,
@@ -2816,31 +2897,13 @@ const UserChatPage = ({ navigation, route }) => {
       console.log('SEND MESSAGE RESPONSE:', response.data);
 
       if (response.data?.success) {
-        if (!inputMessage.trim()) return;
-
-        // setMessages(prevMessages => [
-        //   ...prevMessages,
-        //   {
-        //     id: Date.now().toString(),
-        //     senderId: 'me',
-        //     receiverId: selectedUserId,
-        //     message: inputMessage.trim(),
-        //     type: 'inapp',
-        //     dateTime: new Date(),
-        //     isRead: true,
-        //     reactions: {},
-        //     translatedText: null,
-        //     translatedLang: null,
-        //   },
-        // ]);
+        appendOptimisticMessage({
+          message: trimmedMessage,
+          type: 'inapp',
+          preExistingKeys: preSendKeys,
+        });
 
         setInputMessage('');
-
-        setTimeout(() => {
-          flatListRef.current?.scrollToEnd({
-            animated: true,
-          });
-        }, 100);
 
         setShowSmsComposeModal(false);
       } else {
@@ -3975,11 +4038,17 @@ const UserChatPage = ({ navigation, route }) => {
   // RENDER: SMS COMPOSE MODAL
   // ============================================================
   const renderSmsComposeModal = () => (
-    <Modal
+    <AppModal
       visible={showSmsComposeModal}
       transparent
       animationType="none"
-      onRequestClose={() => setShowSmsComposeModal(false)}
+      onRequestClose={() => {
+        if (smsSenderModal) {
+          setSmsSenderModal(false);
+          return;
+        }
+        setShowSmsComposeModal(false);
+      }}
     >
       <KeyboardAvoidingView
         style={[styles.bottomSheetBackdrop, { paddingTop: topInset + 12 }]}
@@ -4044,6 +4113,7 @@ const UserChatPage = ({ navigation, route }) => {
             contentContainerStyle={styles.smsComposeBodyContent}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           >
             {/* From (Sender) Dropdown */}
             <View style={styles.composeFieldRow}>
@@ -4152,23 +4222,19 @@ const UserChatPage = ({ navigation, route }) => {
           </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>
-    </Modal>
+      {smsSenderModal && renderSmsSenderPickerModal()}
+    </AppModal>
   );
 
   // ============================================================
   // RENDER: SMS SENDER PICKER MODAL
   // ============================================================
   const renderSmsSenderPickerModal = () => (
-    <Modal
-      visible={smsSenderModal}
-      transparent
-      animationType="fade"
-      onRequestClose={() => setSmsSenderModal(false)}
-    >
+    <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
       <TouchableWithoutFeedback onPress={() => setSmsSenderModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableWithoutFeedback>
-            <View style={styles.dropdownCard}>
+        <View style={StyleSheet.absoluteFill} />
+      </TouchableWithoutFeedback>
+      <View style={styles.dropdownCard}>
               <View style={styles.dropdownHeader}>
                 <View
                   style={[
@@ -4267,21 +4333,28 @@ const UserChatPage = ({ navigation, route }) => {
                 })}
               </ScrollView>
             </View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+    </View>
   );
 
   // ============================================================
   // RENDER: WHATSAPP COMPOSE MODAL
   // ============================================================
   const renderWhatsappComposeModal = () => (
-    <Modal
+    <AppModal
       visible={showWhatsappComposeModal}
       transparent
       animationType="none"
-      onRequestClose={() => setShowWhatsappComposeModal(false)}
+      onRequestClose={() => {
+        if (whatsappTemplateModal) {
+          setWhatsappTemplateModal(false);
+          return;
+        }
+        if (whatsappNumberModal) {
+          setWhatsappNumberModal(false);
+          return;
+        }
+        setShowWhatsappComposeModal(false);
+      }}
     >
       <KeyboardAvoidingView
         style={[styles.bottomSheetBackdrop, { paddingTop: topInset + 12 }]}
@@ -4348,6 +4421,7 @@ const UserChatPage = ({ navigation, route }) => {
             contentContainerStyle={styles.whatsappComposeBodyContent}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           >
             <View style={styles.composeFieldRow}>
               <Text style={styles.composeFieldLabel}>Template</Text>
@@ -4520,20 +4594,17 @@ const UserChatPage = ({ navigation, route }) => {
           </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>
-    </Modal>
+      {whatsappTemplateModal && renderWhatsappTemplatePickerModal()}
+      {whatsappNumberModal && renderWhatsappNumberPickerModal()}
+    </AppModal>
   );
 
   const renderWhatsappTemplatePickerModal = () => (
-    <Modal
-      visible={whatsappTemplateModal}
-      transparent
-      animationType="fade"
-      onRequestClose={() => setWhatsappTemplateModal(false)}
-    >
+    <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
       <TouchableWithoutFeedback onPress={() => setWhatsappTemplateModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableWithoutFeedback>
-            <View style={styles.dropdownCard}>
+        <View style={StyleSheet.absoluteFill} />
+      </TouchableWithoutFeedback>
+      <View style={styles.dropdownCard}>
               <View style={styles.dropdownHeader}>
                 <View
                   style={[
@@ -4635,23 +4706,15 @@ const UserChatPage = ({ navigation, route }) => {
                 }}
               />
             </View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+    </View>
   );
 
   const renderWhatsappNumberPickerModal = () => (
-    <Modal
-      visible={whatsappNumberModal}
-      transparent
-      animationType="fade"
-      onRequestClose={() => setWhatsappNumberModal(false)}
-    >
+    <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
       <TouchableWithoutFeedback onPress={() => setWhatsappNumberModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableWithoutFeedback>
-            <View style={styles.dropdownCard}>
+        <View style={StyleSheet.absoluteFill} />
+      </TouchableWithoutFeedback>
+      <View style={styles.dropdownCard}>
               <View style={styles.dropdownHeader}>
                 <View
                   style={[
@@ -4726,21 +4789,32 @@ const UserChatPage = ({ navigation, route }) => {
                 })}
               </ScrollView>
             </View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+    </View>
   );
 
   // ============================================================
   // RENDER: EMAIL COMPOSE MODAL
   // ============================================================
   const renderEmailComposeModal = () => (
-    <Modal
+    <AppModal
       visible={showEmailComposeModal}
       transparent
       animationType="none"
-      onRequestClose={() => setShowEmailComposeModal(false)}
+      onRequestClose={() => {
+        if (showAddSignatureModal) {
+          setShowAddSignatureModal(false);
+          return;
+        }
+        if (showSignatureModal) {
+          setShowSignatureModal(false);
+          return;
+        }
+        if (emailToModal) {
+          setEmailToModal(false);
+          return;
+        }
+        setShowEmailComposeModal(false);
+      }}
     >
       <KeyboardAvoidingView
         style={[styles.bottomSheetBackdrop, { paddingTop: topInset + 12 }]}
@@ -4804,6 +4878,7 @@ const UserChatPage = ({ navigation, route }) => {
             contentContainerStyle={styles.composeBodyContent}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           >
             <View style={styles.composeFieldRow}>
               <Text style={styles.composeFieldLabel}>To</Text>
@@ -5004,20 +5079,18 @@ const UserChatPage = ({ navigation, route }) => {
           </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>
-    </Modal>
+      {emailToModal && renderEmailToPickerModal()}
+      {showSignatureModal && renderSignatureModal()}
+      {showAddSignatureModal && renderAddSignatureModal()}
+    </AppModal>
   );
 
   const renderEmailToPickerModal = () => (
-    <Modal
-      visible={emailToModal}
-      transparent
-      animationType="fade"
-      onRequestClose={() => setEmailToModal(false)}
-    >
+    <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
       <TouchableWithoutFeedback onPress={() => setEmailToModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <TouchableWithoutFeedback>
-            <View style={styles.dropdownCard}>
+        <View style={StyleSheet.absoluteFill} />
+      </TouchableWithoutFeedback>
+      <View style={styles.dropdownCard}>
               <View style={styles.dropdownHeader}>
                 <View style={styles.dropdownIconWrap}>
                   <Image
@@ -5090,19 +5163,11 @@ const UserChatPage = ({ navigation, route }) => {
                 })}
               </ScrollView>
             </View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+    </View>
   );
 
   const renderSignatureModal = () => (
-    <Modal
-      visible={showSignatureModal}
-      transparent
-      animationType="slide"
-      onRequestClose={() => setShowSignatureModal(false)}
-    >
+    <View style={styles.inModalOverlay}>
       <View style={[styles.dialModalContainer, { paddingTop: topInset + 12 }]}>
         <View style={styles.dialModalContent}>
           <View style={styles.dialModalHeader}>
@@ -5184,17 +5249,15 @@ const UserChatPage = ({ navigation, route }) => {
           </View>
         </View>
       </View>
-    </Modal>
+    </View>
   );
 
   const renderAddSignatureModal = () => (
-    <Modal
-      visible={showAddSignatureModal}
-      transparent
-      animationType="slide"
-      onRequestClose={() => setShowAddSignatureModal(false)}
-    >
-      <View style={[styles.dialModalContainer, { paddingTop: topInset + 12 }]}>
+    <View style={styles.inModalOverlay}>
+      <KeyboardAvoidingView
+        style={[styles.dialModalContainer, { paddingTop: topInset + 12 }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <View style={styles.dialModalContent}>
           <View style={styles.dialModalHeader}>
             <Text style={styles.dialModalTitle}>Add Signature</Text>
@@ -5215,7 +5278,14 @@ const UserChatPage = ({ navigation, route }) => {
             </TouchableOpacity>
           </View>
 
-          <View style={styles.addSignatureContainer}>
+          <ScrollView
+            style={styles.addSignatureScroll}
+            contentContainerStyle={styles.addSignatureContainer}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+          >
             <View style={styles.formGroup}>
               <Text style={styles.formLabel}>Signature Name</Text>
               <TextInput
@@ -5269,10 +5339,10 @@ const UserChatPage = ({ navigation, route }) => {
                 )}
               </TouchableOpacity>
             </View>
-          </View>
+          </ScrollView>
         </View>
-      </View>
-    </Modal>
+      </KeyboardAvoidingView>
+    </View>
   );
 
   // ============================================================
@@ -5285,11 +5355,21 @@ const UserChatPage = ({ navigation, route }) => {
     const receivedRounded = Math.round(analytics.receivedPercentage);
 
     return (
-      <Modal
+      <AppModal
         visible={showAnalyticsModal}
         transparent
         animationType="none"
-        onRequestClose={() => setShowAnalyticsModal(false)}
+        onRequestClose={() => {
+          if (showActivityChartCustomDateModal) {
+            setShowActivityChartCustomDateModal(false);
+            return;
+          }
+          if (showActivityChartFilterModal) {
+            setShowActivityChartFilterModal(false);
+            return;
+          }
+          setShowAnalyticsModal(false);
+        }}
       >
         <View style={[styles.bottomSheetBackdrop, { paddingTop: topInset + 12 }]}>
           <Animated.View
@@ -5927,7 +6007,9 @@ const UserChatPage = ({ navigation, route }) => {
             </ScrollView>
           </Animated.View>
         </View>
-      </Modal>
+        {showActivityChartFilterModal && renderActivityChartFilterModal()}
+        {showActivityChartCustomDateModal && renderActivityChartCustomDateModal()}
+      </AppModal>
     );
   };
 
@@ -5935,7 +6017,7 @@ const UserChatPage = ({ navigation, route }) => {
   // RENDER: TIME FILTER MODAL
   // ============================================================
   const renderTimeFilterModal = () => (
-    <Modal
+    <AppModal
       visible={showTimeFilterModal}
       transparent
       animationType="none"
@@ -6075,25 +6157,20 @@ const UserChatPage = ({ navigation, route }) => {
           </Animated.View>
         </TouchableWithoutFeedback>
       </View>
-    </Modal>
+    </AppModal>
   );
 
   // ============================================================
   // RENDER: ACTIVITY CHART FILTER MODAL
   // ============================================================
   const renderActivityChartFilterModal = () => (
-    <Modal
-      visible={showActivityChartFilterModal}
-      transparent
-      animationType="fade"
-      onRequestClose={() => setShowActivityChartFilterModal(false)}
-    >
+    <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
       <TouchableWithoutFeedback
         onPress={() => setShowActivityChartFilterModal(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <TouchableWithoutFeedback>
-            <View style={styles.activityFilterCard}>
+        <View style={StyleSheet.absoluteFill} />
+      </TouchableWithoutFeedback>
+      <View style={styles.activityFilterCard}>
               <View style={styles.activityFilterHeader}>
                 <View style={styles.activityFilterIconWrap}>
                   <Image
@@ -6134,11 +6211,9 @@ const UserChatPage = ({ navigation, route }) => {
                     onPress={() => {
                       setActivityChartFilter(option.id);
                       setShowActivityChartFilterModal(false);
-                      if (option.id === 'custom')
-                        setTimeout(
-                          () => setShowActivityChartCustomDateModal(true),
-                          300,
-                        );
+                      if (option.id === 'custom') {
+                        setShowActivityChartCustomDateModal(true);
+                      }
                     }}
                     activeOpacity={0.7}
                   >
@@ -6165,28 +6240,25 @@ const UserChatPage = ({ navigation, route }) => {
                 );
               })}
             </View>
-          </TouchableWithoutFeedback>
-        </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+    </View>
   );
 
   // ============================================================
   // RENDER: ACTIVITY CHART CUSTOM DATE MODAL
   // ============================================================
   const renderActivityChartCustomDateModal = () => (
-    <Modal
-      visible={showActivityChartCustomDateModal}
-      transparent
-      animationType="fade"
-      onRequestClose={() => setShowActivityChartCustomDateModal(false)}
-    >
-      <TouchableWithoutFeedback
-        onPress={() => setShowActivityChartCustomDateModal(false)}
+    <View style={styles.inModalOverlay}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <View style={styles.modalBackdrop}>
-          <TouchableWithoutFeedback>
-            <View style={styles.customDateCard}>
+          <TouchableWithoutFeedback
+            onPress={() => setShowActivityChartCustomDateModal(false)}
+          >
+            <View style={StyleSheet.absoluteFill} />
+          </TouchableWithoutFeedback>
+          <View style={styles.customDateCard}>
               <View style={styles.customDateHeader}>
                 <View style={styles.customDateIcon}>
                   <Image
@@ -6262,24 +6334,27 @@ const UserChatPage = ({ navigation, route }) => {
                 </TouchableOpacity>
               </View>
             </View>
-          </TouchableWithoutFeedback>
         </View>
-      </TouchableWithoutFeedback>
-    </Modal>
+      </KeyboardAvoidingView>
+    </View>
   );
 
   // ============================================================
   // RENDER: CUSTOM DATE MODAL
   // ============================================================
   const renderCustomDateModal = () => (
-    <Modal
+    <AppModal
       visible={showCustomDateModal}
       transparent
       animationType="fade"
       onRequestClose={() => setShowCustomDateModal(false)}
     >
-      <TouchableWithoutFeedback onPress={() => setShowCustomDateModal(false)}>
-        <View style={styles.modalBackdrop}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <TouchableWithoutFeedback onPress={() => setShowCustomDateModal(false)}>
+          <View style={styles.modalBackdrop}>
           <TouchableWithoutFeedback>
             <View style={styles.customDateCard}>
               <View style={styles.customDateHeader}>
@@ -6360,7 +6435,8 @@ const UserChatPage = ({ navigation, route }) => {
           </TouchableWithoutFeedback>
         </View>
       </TouchableWithoutFeedback>
-    </Modal>
+      </KeyboardAvoidingView>
+    </AppModal>
   );
 
   // ============================================================
@@ -6375,24 +6451,30 @@ const UserChatPage = ({ navigation, route }) => {
     selectedValue,
     onSelect,
   }) => {
+    if (!visible) return null;
+
     const filteredOptions = (options || []).filter(option =>
       String(option)
         .toLowerCase()
         .includes(dropdownSearch.trim().toLowerCase()),
     );
 
+    const handleCloseDropdown = () => {
+      setDropdownSearch('');
+      onClose();
+    };
+
     return (
-      <Modal
-        visible={visible}
-        transparent
-        animationType="fade"
-        onRequestClose={onClose}
-        onShow={() => setDropdownSearch('')}
-      >
-        <TouchableWithoutFeedback onPress={onClose}>
+      <View style={styles.inModalOverlay}>
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
           <View style={styles.modalBackdrop}>
-            <TouchableWithoutFeedback>
-              <View style={styles.dropdownCard}>
+            <TouchableWithoutFeedback onPress={handleCloseDropdown}>
+              <View style={StyleSheet.absoluteFill} />
+            </TouchableWithoutFeedback>
+            <View style={styles.dropdownCard}>
                 {/* Header */}
                 <View style={styles.dropdownHeader}>
                   <View style={styles.dropdownIconWrap}>
@@ -6409,7 +6491,7 @@ const UserChatPage = ({ navigation, route }) => {
 
                   <Text style={styles.dropdownTitle}>{title}</Text>
 
-                  <TouchableOpacity onPress={onClose} activeOpacity={0.7}>
+                  <TouchableOpacity onPress={handleCloseDropdown} activeOpacity={0.7}>
                     <Image
                       source={require('../../asset/close.png')}
                       style={{
@@ -6498,10 +6580,9 @@ const UserChatPage = ({ navigation, route }) => {
                   )}
                 </ScrollView>
               </View>
-            </TouchableWithoutFeedback>
           </View>
-        </TouchableWithoutFeedback>
-      </Modal>
+        </KeyboardAvoidingView>
+      </View>
     );
   };
 
@@ -6509,11 +6590,38 @@ const UserChatPage = ({ navigation, route }) => {
   // RENDER: ADD / EDIT CONTACT MODAL
   // ============================================================
   const renderAddContactModal = () => (
-    <Modal
+    <AppModal
       visible={showAddContactModal}
       transparent
       animationType="none"
-      onRequestClose={() => setShowAddContactModal(false)}
+      onRequestClose={() => {
+        if (showTypeDropdown) {
+          setDropdownSearch('');
+          setShowTypeDropdown(false);
+          return;
+        }
+        if (showStateDropdown) {
+          setDropdownSearch('');
+          setShowStateDropdown(false);
+          return;
+        }
+        if (showPhoneCountryDropdown) {
+          setDropdownSearch('');
+          setShowPhoneCountryDropdown(false);
+          return;
+        }
+        if (showWhatsappCountryDropdown) {
+          setDropdownSearch('');
+          setShowWhatsappCountryDropdown(false);
+          return;
+        }
+        if (showCountryDropdown) {
+          setDropdownSearch('');
+          setShowCountryDropdown(false);
+          return;
+        }
+        setShowAddContactModal(false);
+      }}
     >
       <KeyboardAvoidingView
         style={[styles.bottomSheetBackdrop, { paddingTop: topInset + 12 }]}
@@ -6628,6 +6736,7 @@ const UserChatPage = ({ navigation, route }) => {
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.addContactBodyContent}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           >
             <View style={styles.formGroup}>
               <Text style={styles.formLabel}>Type</Text>
@@ -6904,7 +7013,126 @@ const UserChatPage = ({ navigation, route }) => {
           </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>
-    </Modal>
+      {renderDropdownModal({
+        visible: showTypeDropdown,
+        onClose: () => setShowTypeDropdown(false),
+        title: 'Select Type',
+        options: typeOptions.map(item => item.type),
+        selectedValue: contactForm.type,
+        onSelect: selectedType => {
+          const selectedItem = typeOptions.find(
+            item => item.type === selectedType,
+          );
+
+          setContactForm({
+            ...contactForm,
+            type: selectedType,
+            typeId: selectedItem?.id || null,
+          });
+        },
+      })}
+      {renderDropdownModal({
+        visible: showStateDropdown,
+        onClose: () => setShowStateDropdown(false),
+        title: 'Select State',
+        options: stateOptions.map(item => item.state_name),
+        selectedValue: contactForm.state,
+        onSelect: selectedState => {
+          const selectedItem = stateOptions.find(
+            item => item.state_name === selectedState,
+          );
+
+          setContactForm({
+            ...contactForm,
+            state: selectedState,
+            stateId: selectedItem?.id || null,
+            stateCode: selectedItem?.state_code || '',
+          });
+
+          setShowStateDropdown(false);
+        },
+      })}
+      {renderDropdownModal({
+        visible: showPhoneCountryDropdown,
+        onClose: () => setShowPhoneCountryDropdown(false),
+        title: 'Select Country Code',
+        options: countryOptions.map(
+          item => `${item.country_phone_code} (${item.country_code})`,
+        ),
+        selectedValue: contactForm.country_phone_code
+          ? `${contactForm.country_phone_code} (${contactForm.country_code})`
+          : '',
+        onSelect: selectedValue => {
+          const selectedItem = countryOptions.find(
+            item =>
+              `${item.country_phone_code} (${item.country_code})` ===
+              selectedValue,
+          );
+
+          setContactForm({
+            ...contactForm,
+            country_phone_code: selectedItem?.country_phone_code || '',
+            country: selectedItem?.name || '',
+            countryId: selectedItem?.id || null,
+            country_code: selectedItem?.country_code || '',
+          });
+
+          setShowPhoneCountryDropdown(false);
+        },
+      })}
+      {renderDropdownModal({
+        visible: showWhatsappCountryDropdown,
+        onClose: () => setShowWhatsappCountryDropdown(false),
+        title: 'Select Country Code',
+        options: countryOptions.map(
+          item => `${item.country_phone_code} (${item.country_code})`,
+        ),
+        selectedValue: contactForm.whatsappCountryCode
+          ? `${contactForm.whatsappCountryCode} (${
+              contactForm.whatsappCountryCodeCode || ''
+            })`
+          : '',
+        onSelect: selectedValue => {
+          const selectedItem = countryOptions.find(
+            item =>
+              `${item.country_phone_code} (${item.country_code})` ===
+              selectedValue,
+          );
+
+          setContactForm({
+            ...contactForm,
+            country_phone_code: selectedItem?.country_phone_code || '',
+            country: selectedItem?.name || '',
+            countryId: selectedItem?.id || null,
+            country_code: selectedItem?.country_code || '',
+          });
+
+          setShowWhatsappCountryDropdown(false);
+        },
+      })}
+      {renderDropdownModal({
+        visible: showCountryDropdown,
+        onClose: () => setShowCountryDropdown(false),
+        title: 'Select Country',
+        options: countryOptions.map(item => item.name),
+        selectedValue: contactForm.country,
+        onSelect: selectedCountry => {
+          const selectedItem = countryOptions.find(
+            item => item.name === selectedCountry,
+          );
+
+          setContactForm({
+            ...contactForm,
+            country: selectedCountry,
+            countryId: selectedItem?.id || null,
+            country_phone_code: selectedItem?.country_phone_code || null,
+            country_code: selectedItem?.country_code || null,
+          });
+
+          setShowCountryDropdown(false);
+        },
+      })}
+    </AppModal>
   );
 
   // ============================================================
@@ -6912,7 +7140,7 @@ const UserChatPage = ({ navigation, route }) => {
   // ============================================================
 
   const renderContactModal = () => (
-    <Modal
+    <AppModal
       visible={showContactModal}
       transparent
       animationType="none"
@@ -7170,14 +7398,14 @@ const UserChatPage = ({ navigation, route }) => {
           />
         </Animated.View>
       </View>
-    </Modal>
+    </AppModal>
   );
 
   // ============================================================
   // RENDER: REACTION PICKER MODAL
   // ============================================================
   const renderReactionPicker = () => (
-    <Modal
+    <AppModal
       visible={showReactionPicker}
       transparent
       animationType="none"
@@ -7210,14 +7438,14 @@ const UserChatPage = ({ navigation, route }) => {
           </Animated.View>
         </View>
       </TouchableWithoutFeedback>
-    </Modal>
+    </AppModal>
   );
 
   // ============================================================
   // RENDER: TRANSLATE SIDE DRAWER
   // ============================================================
   const renderTranslateModal = () => (
-    <Modal
+    <AppModal
       visible={showTranslateModal}
       transparent
       animationType="none"
@@ -7386,7 +7614,7 @@ const UserChatPage = ({ navigation, route }) => {
           </Animated.View>
         </TouchableWithoutFeedback>
       </View>
-    </Modal>
+    </AppModal>
   );
 
   // ============================================================
@@ -7680,9 +7908,13 @@ const UserChatPage = ({ navigation, route }) => {
   const renderMessageBubble = ({ item, index }) => {
     const isMe = item.senderId === 'me';
     const typeInfo = getMessageTypeInfo(item.type);
+    const displayList = getDisplayMessages();
+    const olderMessage =
+      index < displayList.length - 1 ? displayList[index + 1] : null;
     const showDateSep =
-      index === 0 ||
-      formatDate(messages[index - 1].dateTime) !== formatDate(item.dateTime);
+      index === displayList.length - 1 ||
+      !olderMessage ||
+      formatDate(olderMessage.dateTime) !== formatDate(item.dateTime);
     const hasTranslation =
       item.translatedText && item.translatedText.length > 0;
 
@@ -8012,7 +8244,7 @@ const UserChatPage = ({ navigation, route }) => {
     const contactCount = selectedEmailMessage.contactCount || 1;
 
     return (
-      <Modal
+      <AppModal
         visible={showEmailMessageModal}
         transparent
         animationType="none"
@@ -8190,7 +8422,7 @@ const UserChatPage = ({ navigation, route }) => {
             </Animated.View>
           </TouchableWithoutFeedback>
         </View>
-      </Modal>
+      </AppModal>
     );
   };
 
@@ -8315,7 +8547,12 @@ const UserChatPage = ({ navigation, route }) => {
   // RENDER: INPUT AREA
   // ============================================================
   const renderInputArea = () => (
-    <View style={[styles.inputAreaWrapper, { paddingBottom: insets.bottom }]}>
+    <View
+      style={[
+        styles.inputAreaWrapper,
+        { paddingBottom: isKeyboardVisible ? 0 : insets.bottom },
+      ]}
+    >
       <View style={styles.inputArea}>
         <View style={styles.inputBox}>
           <TextInput
@@ -8365,10 +8602,10 @@ const UserChatPage = ({ navigation, route }) => {
         <TouchableOpacity
           style={[
             styles.sendBtn,
-            !inputMessage.trim() && styles.sendBtnDisabled,
+            (!inputMessage.trim() || isSendingSms) && styles.sendBtnDisabled,
           ]}
           onPress={handleSendSms}
-          disabled={!inputMessage.trim()}
+          disabled={!inputMessage.trim() || isSendingSms}
           activeOpacity={0.8}
         >
           {isSendingSms ? (
@@ -8442,7 +8679,7 @@ const UserChatPage = ({ navigation, route }) => {
     const totalMessages = messages.length;
 
     return (
-      <Modal
+      <AppModal
         visible={showMessageModal}
         transparent
         animationType="none"
@@ -8642,7 +8879,7 @@ const UserChatPage = ({ navigation, route }) => {
             </Animated.View>
           </TouchableWithoutFeedback>
         </View>
-      </Modal>
+      </AppModal>
     );
   };
 
@@ -8663,7 +8900,25 @@ const UserChatPage = ({ navigation, route }) => {
         style={styles.keyboardAvoidingContainer}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={0}
-        enabled={Platform.OS === 'ios' || Platform.OS === 'android'}
+        enabled={
+          !showMessageModal &&
+          !showAnalyticsModal &&
+          !showTimeFilterModal &&
+          !showCustomDateModal &&
+          !showEmailMessageModal &&
+          !showEmailComposeModal &&
+          !showWhatsappComposeModal &&
+          !showSmsComposeModal &&
+          !showContactModal &&
+          !showAddContactModal &&
+          !showReactionPicker &&
+          !showTranslateModal &&
+          !showDeleteContactModal &&
+          !showPrintModal &&
+          !showCallModal &&
+          !showInCallModal &&
+          !successModalVisible
+        }
       >
         <View style={styles.container}>
           {renderHeader()}
@@ -8704,49 +8959,18 @@ const UserChatPage = ({ navigation, route }) => {
           <View style={styles.messagesContainer}>
             <FlatList
               ref={flatListRef}
-              data={getFilteredMessages()}
+              data={getDisplayMessages()}
+              inverted
               renderItem={renderMessageBubble}
               keyExtractor={item => item.id}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.messagesList}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
-              // onContentSizeChange={() => {
-              //   // Keep scrolling to the latest message while initial loading is active.
-              //   if (messages.length > 0 && isLoadingMessages) {
-              //     requestAnimationFrame(() => {
-              //       flatListRef.current?.scrollToEnd({
-              //         animated: false,
-              //       });
-              //     });
-
-              //     // Start the loader timer only once.
-              //     if (!initialScrollDoneRef.current) {
-              //       initialScrollDoneRef.current = true;
-
-              //       if (initialScrollTimerRef.current) {
-              //         clearTimeout(initialScrollTimerRef.current);
-              //       }
-
-              //       initialScrollTimerRef.current = setTimeout(() => {
-              //         setIsLoadingMessages(false);
-              //         initialScrollTimerRef.current = null;
-              //       }, 5000);
-              //     }
-
-              //     return;
-              //   }
-
-              //   // Preserve keyboard scrolling behavior.
-              //   if (isKeyboardVisible && !reactionFocusIdRef.current) {
-              //     requestAnimationFrame(() => {
-              //       flatListRef.current?.scrollToEnd({
-              //         animated: false,
-              //       });
-              //     });
-              //   }
-              // }}
-
+              initialNumToRender={20}
+              maxToRenderPerBatch={20}
+              windowSize={11}
+              removeClippedSubviews={Platform.OS === 'android'}
               onContentSizeChange={() => {
                 // ========================================
                 // SCROLL TO NEW INCOMING MESSAGE
@@ -8755,14 +8979,13 @@ const UserChatPage = ({ navigation, route }) => {
                 if (pendingIncomingMessageIdRef.current) {
                   const targetMessageId = pendingIncomingMessageIdRef.current;
 
-                  const filteredMessages = getFilteredMessages();
+                  const displayMessages = getDisplayMessages();
 
-                  const messageIndex = filteredMessages.findIndex(
+                  const messageIndex = displayMessages.findIndex(
                     item => String(item.id) === String(targetMessageId),
                   );
 
                   if (messageIndex !== -1) {
-                    // Clear pending ID before scrolling
                     pendingIncomingMessageIdRef.current = null;
 
                     requestAnimationFrame(() => {
@@ -8778,29 +9001,17 @@ const UserChatPage = ({ navigation, route }) => {
                 }
 
                 // ========================================
-                // INITIAL MESSAGE LOADING
+                // SCROLL AFTER SENDING A MESSAGE
                 // ========================================
 
-                if (messages.length > 0 && isLoadingMessages) {
+                if (shouldScrollToBottomRef.current) {
+                  shouldScrollToBottomRef.current = false;
                   requestAnimationFrame(() => {
-                    flatListRef.current?.scrollToEnd({
-                      animated: false,
+                    flatListRef.current?.scrollToOffset({
+                      offset: 0,
+                      animated: true,
                     });
                   });
-
-                  if (!initialScrollDoneRef.current) {
-                    initialScrollDoneRef.current = true;
-
-                    if (initialScrollTimerRef.current) {
-                      clearTimeout(initialScrollTimerRef.current);
-                    }
-
-                    initialScrollTimerRef.current = setTimeout(() => {
-                      setIsLoadingMessages(false);
-                      initialScrollTimerRef.current = null;
-                    }, 5000);
-                  }
-
                   return;
                 }
 
@@ -8810,7 +9021,8 @@ const UserChatPage = ({ navigation, route }) => {
 
                 if (isKeyboardVisible && !reactionFocusIdRef.current) {
                   requestAnimationFrame(() => {
-                    flatListRef.current?.scrollToEnd({
+                    flatListRef.current?.scrollToOffset({
+                      offset: 0,
                       animated: false,
                     });
                   });
@@ -8863,25 +9075,17 @@ const UserChatPage = ({ navigation, route }) => {
       {showMessageModal && renderMessageModal()}
       {showAnalyticsModal && renderAnalyticsModal()}
       {showTimeFilterModal && renderTimeFilterModal()}
-      {showActivityChartFilterModal && renderActivityChartFilterModal()}
-      {showActivityChartCustomDateModal && renderActivityChartCustomDateModal()}
       {showCustomDateModal && renderCustomDateModal()}
       {showEmailMessageModal && renderEmailMessageModal()}
       {showEmailComposeModal && renderEmailComposeModal()}
-      {emailToModal && renderEmailToPickerModal()}
       {showWhatsappComposeModal && renderWhatsappComposeModal()}
-      {whatsappTemplateModal && renderWhatsappTemplatePickerModal()}
-      {whatsappNumberModal && renderWhatsappNumberPickerModal()}
       {showSmsComposeModal && renderSmsComposeModal()}
-      {smsSenderModal && renderSmsSenderPickerModal()}
       {showContactModal && renderContactModal()}
       {showAddContactModal && renderAddContactModal()}
       {showReactionPicker && renderReactionPicker()}
       {showTranslateModal && renderTranslateModal()}
-      {showSignatureModal && renderSignatureModal()}
-      {showAddSignatureModal && renderAddSignatureModal()}
 
-      <Modal
+      <AppModal
         visible={showDeleteContactModal}
         transparent
         animationType="fade"
@@ -9020,9 +9224,9 @@ const UserChatPage = ({ navigation, route }) => {
             </View>
           </View>
         </View>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
         visible={showPrintModal}
         animationType="slide"
         presentationStyle="fullScreen"
@@ -9063,9 +9267,9 @@ const UserChatPage = ({ navigation, route }) => {
             scalesPageToFit
           />
         </View>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
         visible={showCallModal}
         transparent
         animationType="slide"
@@ -9172,9 +9376,9 @@ const UserChatPage = ({ navigation, route }) => {
             </TouchableOpacity>
           </View>
         </View>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
         visible={showInCallModal}
         transparent
         animationType="fade"
@@ -9216,9 +9420,9 @@ const UserChatPage = ({ navigation, route }) => {
             </View>
           </View>
         </View>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
         visible={successModalVisible}
         transparent
         animationType="fade"
@@ -9252,139 +9456,7 @@ const UserChatPage = ({ navigation, route }) => {
             </TouchableOpacity>
           </View>
         </View>
-      </Modal>
-
-      {renderDropdownModal({
-        visible: showTypeDropdown,
-        onClose: () => setShowTypeDropdown(false),
-        title: 'Select Type',
-        options: typeOptions.map(item => item.type),
-        selectedValue: contactForm.type,
-        onSelect: selectedType => {
-          const selectedItem = typeOptions.find(
-            item => item.type === selectedType,
-          );
-
-          setContactForm({
-            ...contactForm,
-            type: selectedType,
-            typeId: selectedItem?.id || null,
-          });
-        },
-      })}
-      {renderDropdownModal({
-        visible: showStateDropdown,
-        onClose: () => setShowStateDropdown(false),
-        title: 'Select State',
-
-        options: stateOptions.map(item => item.state_name),
-
-        selectedValue: contactForm.state,
-
-        onSelect: selectedState => {
-          const selectedItem = stateOptions.find(
-            item => item.state_name === selectedState,
-          );
-
-          setContactForm({
-            ...contactForm,
-            state: selectedState,
-            stateId: selectedItem?.id || null,
-            stateCode: selectedItem?.state_code || '',
-          });
-
-          setShowStateDropdown(false);
-        },
-      })}
-
-      {renderDropdownModal({
-        visible: showPhoneCountryDropdown,
-        onClose: () => setShowPhoneCountryDropdown(false),
-        title: 'Select Country Code',
-
-        options: countryOptions.map(
-          item => `${item.country_phone_code} (${item.country_code})`,
-        ),
-
-        selectedValue: contactForm.country_phone_code
-          ? `${contactForm.country_phone_code} (${contactForm.country_code})`
-          : '',
-
-        onSelect: selectedValue => {
-          const selectedItem = countryOptions.find(
-            item =>
-              `${item.country_phone_code} (${item.country_code})` ===
-              selectedValue,
-          );
-
-          setContactForm({
-            ...contactForm,
-            country_phone_code: selectedItem?.country_phone_code || '',
-            country: selectedItem?.name || '',
-            countryId: selectedItem?.id || null,
-            country_code: selectedItem?.country_code || '',
-          });
-
-          setShowPhoneCountryDropdown(false);
-        },
-      })}
-
-      {renderDropdownModal({
-        visible: showWhatsappCountryDropdown,
-        onClose: () => setShowWhatsappCountryDropdown(false),
-        title: 'Select Country Code',
-
-        options: countryOptions.map(
-          item => `${item.country_phone_code} (${item.country_code})`,
-        ),
-
-        selectedValue: contactForm.whatsappCountryCode
-          ? `${contactForm.whatsappCountryCode} (${
-              contactForm.whatsappCountryCodeCode || ''
-            })`
-          : '',
-
-        onSelect: selectedValue => {
-          const selectedItem = countryOptions.find(
-            item =>
-              `${item.country_phone_code} (${item.country_code})` ===
-              selectedValue,
-          );
-
-          setContactForm({
-            ...contactForm,
-            country_phone_code: selectedItem?.country_phone_code || '',
-            country: selectedItem?.name || '',
-            countryId: selectedItem?.id || null,
-            country_code: selectedItem?.country_code || '',
-          });
-
-          setShowWhatsappCountryDropdown(false);
-        },
-      })}
-
-      {renderDropdownModal({
-        visible: showCountryDropdown,
-        onClose: () => setShowCountryDropdown(false),
-        title: 'Select Country',
-        options: countryOptions.map(item => item.name),
-        selectedValue: contactForm.country,
-        onSelect: selectedCountry => {
-          const selectedItem = countryOptions.find(
-            item => item.name === selectedCountry,
-          );
-
-          setContactForm({
-            ...contactForm,
-            country: selectedCountry,
-            countryId: selectedItem?.id || null,
-            country_phone_code: selectedItem?.country_phone_code || null,
-            country_code: selectedItem?.country_code || null,
-          });
-
-          setShowCountryDropdown(false);
-        },
-      })}
+      </AppModal>
     </View>
   );
 };
@@ -9985,6 +10057,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: SPACING.xl,
   },
+  inModalOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 9999,
+    elevation: 9999,
+  },
   bottomSheetBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(17, 24, 39, 0.7)',
@@ -10034,8 +10111,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgPrimary,
     borderTopLeftRadius: RADIUS.xxl,
     borderTopRightRadius: RADIUS.xxl,
-    height: SCREEN_HEIGHT * 0.85,
-    maxHeight: '100%',
+    flex: 1,
+    maxHeight: SCREEN_HEIGHT * 0.85,
     overflow: 'hidden',
   },
   smsComposeHeader: {
@@ -10206,8 +10283,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgPrimary,
     borderTopLeftRadius: RADIUS.xxl,
     borderTopRightRadius: RADIUS.xxl,
-    height: SCREEN_HEIGHT * 0.9,
-    maxHeight: '100%',
+    flex: 1,
+    maxHeight: SCREEN_HEIGHT * 0.9,
     overflow: 'hidden',
   },
   whatsappComposeHeader: {
@@ -10381,8 +10458,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgPrimary,
     borderTopLeftRadius: RADIUS.xxl,
     borderTopRightRadius: RADIUS.xxl,
-    height: SCREEN_HEIGHT * 0.92,
-    maxHeight: '100%',
+    flex: 1,
+    maxHeight: SCREEN_HEIGHT * 0.92,
     overflow: 'hidden',
   },
   composeHeader: {
@@ -10803,8 +10880,8 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.bgPrimary,
     borderTopLeftRadius: RADIUS.xxl,
     borderTopRightRadius: RADIUS.xxl,
-    height: SCREEN_HEIGHT * 0.92,
-    maxHeight: '100%',
+    flex: 1,
+    maxHeight: SCREEN_HEIGHT * 0.92,
     overflow: 'hidden',
   },
   addContactHeader: {
@@ -11005,6 +11082,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 400,
     maxHeight: SCREEN_HEIGHT * 0.7,
+    flexShrink: 1,
   },
   dropdownHeader: {
     flexDirection: 'row',
@@ -11031,7 +11109,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
     fontFamily: 'sans-serif',
   },
-  dropdownBody: { maxHeight: SCREEN_HEIGHT * 0.55 },
+  dropdownBody: { maxHeight: SCREEN_HEIGHT * 0.55, flexShrink: 1 },
   dropdownOption: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -12455,6 +12533,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 30,
     borderTopRightRadius: 30,
     maxHeight: '100%',
+    flexShrink: 1,
     paddingBottom: 20,
   },
   dialModalHeader: {
@@ -12561,6 +12640,9 @@ const styles = StyleSheet.create({
     color: '#6C63FF',
     fontWeight: '500',
     fontFamily: 'sans-serif',
+  },
+  addSignatureScroll: {
+    flexShrink: 1,
   },
   addSignatureContainer: {
     padding: 20,

@@ -12,10 +12,10 @@ import {
   Easing,
   Dimensions,
   Image,
-  Modal,
   ScrollView,
   Pressable,
 } from 'react-native';
+import AppModal from '../../util/AppModal';
 
 import {
   mobileMicrosoftLogin,
@@ -464,7 +464,7 @@ const MicrosoftLoginScreen = ({ navigation }) => {
         </View>
       </Animated.View>
 
-      <Modal
+      <AppModal
         visible={accountModalVisible}
         transparent
         animationType="fade"
@@ -562,7 +562,7 @@ const MicrosoftLoginScreen = ({ navigation }) => {
             </TouchableOpacity>
           </View>
         </View>
-      </Modal>
+      </AppModal>
     </View>
   );
 };

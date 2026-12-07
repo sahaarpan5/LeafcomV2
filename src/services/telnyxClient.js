@@ -1,4 +1,5 @@
 
+import './patchTelnyxSdk';
 import { createTelnyxVoipClient } from '@telnyx/react-voice-commons-sdk';
 
 const telnyxClient = createTelnyxVoipClient({
