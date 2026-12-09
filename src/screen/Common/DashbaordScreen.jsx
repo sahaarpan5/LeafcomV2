@@ -21,6 +21,7 @@ import {
   Keyboard,
 } from 'react-native';
 import AppModal from '../../util/AppModal';
+import { dismissKeyboardIfOutsideInput } from '../../util/keyboardUtils';
 import Loader from '../../util/Loader';
 import { ref, onValue } from 'firebase/database';
 import { database } from '../../config/firebaseConfig';
@@ -158,6 +159,7 @@ const DashbaordScreen = ({ navigation }) => {
   // Contact filter states
   const [contactSearch, setContactSearch] = useState('');
   const [selectedUserType, setSelectedUserType] = useState('all');
+  const [selectedDirectoryUserId, setSelectedDirectoryUserId] = useState(null);
   const [countrySearch, setCountrySearch] = useState('');
 
   // Email states
@@ -2918,6 +2920,7 @@ const DashbaordScreen = ({ navigation }) => {
   };
 
   const handleOpenUserCallModal = async userItem => {
+    Keyboard.dismiss();
     const userId = userItem?.sender_id || userItem?.id;
     const displayName =
       userItem?.sender_name ||
@@ -3612,23 +3615,22 @@ const DashbaordScreen = ({ navigation }) => {
         </View>
 
         <View style={styles.topBarContent}>
-          <View style={styles.logoSection}>
-            <View style={styles.logoWrapper}>
-              <View>
-                <View style={styles.titleContainer}>
-                  <View style={styles.logoContainer}>
-                    <Image
-                      source={require('../../asset/logo.png')}
-                      style={styles.topBarLogo}
-                      resizeMode="contain"
-                    />
-                  </View>
-                </View>
+          <View style={styles.topBarLeft}>
+            <View style={styles.brandRow}>
+              <View style={styles.logoIconCrop}>
+                <Image
+                  source={require('../../asset/logo.png')}
+                  style={styles.logoIconCroppedImage}
+                  resizeMode="contain"
+                />
               </View>
+              <Text style={styles.brandText}>
+                <Text style={styles.brandTextBold}>LEAF</Text>COM
+              </Text>
             </View>
-          </View>
 
-          <View style={styles.headerIcons}>
+            <View style={styles.topBarDivider} />
+
             <TouchableOpacity
               style={styles.topBarProfile}
               onPress={() => setShowSideNav(!showSideNav)}
@@ -3644,24 +3646,27 @@ const DashbaordScreen = ({ navigation }) => {
                 resizeMode="cover"
               />
 
-              <Text style={styles.topBarProfileName} numberOfLines={1}>
+              <Text
+                style={styles.topBarProfileName}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
                 {profileInfo.user_name || 'User'}
               </Text>
             </TouchableOpacity>
+          </View>
 
+          <View style={styles.headerIcons}>
             <TouchableOpacity
-              style={[
-                styles.headerIconButton,
-                styles.headerIconMenu,
-                { height: 30, width: 30, marginRight: 8 },
-              ]}
+              style={styles.topBarActionBtn}
               onPress={() => openModal('dashboard')}
+              activeOpacity={0.8}
             >
               <Image
                 source={require('../../asset/grid.png')}
                 style={{
-                  width: 24,
-                  height: 24,
+                  width: 22,
+                  height: 22,
                   resizeMode: 'contain',
                   tintColor: '#FFFFFF',
                 }}
@@ -3670,19 +3675,15 @@ const DashbaordScreen = ({ navigation }) => {
 
             <View style={styles.notificationBellWrapper}>
               <TouchableOpacity
-                style={[
-                  styles.headerIconButton,
-                  styles.headerIconMenu,
-                  { height: 30, width: 30, marginRight: 8 },
-                ]}
+                style={styles.topBarActionBtn}
                 onPress={() => setShowMessageSidebar(true)}
                 activeOpacity={0.8}
               >
                 <Image
                   source={require('../../asset/bell.png')}
                   style={{
-                    width: 24,
-                    height: 24,
+                    width: 22,
+                    height: 22,
                     resizeMode: 'contain',
                     tintColor: '#FFFFFF',
                   }}
@@ -5848,6 +5849,7 @@ const DashbaordScreen = ({ navigation }) => {
   const renderUserItem = ({ item }) => {
     const contact = contacts.find(c => c.name === item.name);
     const hasUnread = item.unread > 0;
+    const isSelected = String(selectedDirectoryUserId) === String(item.id);
 
     const isGroup =
       item.isChatGroup === true ||
@@ -5857,7 +5859,7 @@ const DashbaordScreen = ({ navigation }) => {
       item.group_id != null;
 
     const getBorderColor = () => {
-      if (hasUnread) return '#6C63FF';
+      if (isSelected) return '#6C63FF';
       if (item.tag.includes('System Admin')) return '#4CAF50';
       if (item.tag.includes('Dialer')) return '#2196F3';
       if (item.tag.includes('Client')) return '#9C27B0';
@@ -5873,12 +5875,12 @@ const DashbaordScreen = ({ navigation }) => {
           styles.userCard,
           {
             borderLeftColor: borderColor,
-            borderLeftWidth: hasUnread ? 6 : 4,
-            borderColor: hasUnread ? '#6C63FF' : '#f1f3f5',
-            borderWidth: hasUnread ? 1.5 : 1,
-            backgroundColor: hasUnread ? '#faf8ff' : '#fff',
+            borderLeftWidth: isSelected ? 6 : 4,
+            borderColor: isSelected ? '#6C63FF' : '#f1f3f5',
+            borderWidth: isSelected ? 1.5 : 1,
+            backgroundColor: isSelected ? '#faf8ff' : '#fff',
           },
-          hasUnread && {
+          isSelected && {
             shadowColor: '#6C63FF',
             shadowOffset: { width: 0, height: 0 },
             shadowOpacity: 0.15,
@@ -5887,6 +5889,7 @@ const DashbaordScreen = ({ navigation }) => {
           },
         ]}
         onPress={() => {
+          setSelectedDirectoryUserId(String(item.id));
           console.log('Clicked item:', item);
           console.log('Is group:', isGroup);
           if (isGroup) {
@@ -5952,6 +5955,7 @@ const DashbaordScreen = ({ navigation }) => {
                     { backgroundColor: '#6C63FF20' },
                   ]}
                   onPress={() => {
+                    setSelectedDirectoryUserId(String(item.id));
                     navigation.navigate('UserChatPage', {
                       myUserId:
                         profileInfo?.id || profileInfo?.user_id || '2467',
@@ -5990,6 +5994,7 @@ const DashbaordScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={[styles.userIconSmall]}
                   onPress={() => {
+                    setSelectedDirectoryUserId(String(item.id));
                     navigation.navigate('UserChatPage', {
                       myUserId:
                         profileInfo?.id || profileInfo?.user_id || '2467',
@@ -6026,7 +6031,10 @@ const DashbaordScreen = ({ navigation }) => {
               )}
               <TouchableOpacity
                 style={[styles.userIconSmall, { backgroundColor: '#4CAF5020' }]}
-                onPress={() => handleOpenUserCallModal(item)}
+                onPress={() => {
+                  setSelectedDirectoryUserId(String(item.id));
+                  handleOpenUserCallModal(item);
+                }}
               >
                 <Image
                   source={require('../../asset/circle-call.png')}
@@ -6041,6 +6049,7 @@ const DashbaordScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={[styles.userIconSmall]}
                   onPress={() => {
+                    setSelectedDirectoryUserId(String(item.id));
                     navigation.navigate('UserChatPage', {
                       myUserId:
                         profileInfo?.id || profileInfo?.user_id || '2467',
@@ -6078,6 +6087,7 @@ const DashbaordScreen = ({ navigation }) => {
               <TouchableOpacity
                 style={[styles.userIconSmall]}
                 onPress={() => {
+                  setSelectedDirectoryUserId(String(item.id));
                   navigation.navigate('UserChatPage', {
                     myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                     senderId: item.sender_id,
@@ -8684,6 +8694,7 @@ const DashbaordScreen = ({ navigation }) => {
         style={styles.container}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
+        onStartShouldSetResponderCapture={dismissKeyboardIfOutsideInput}
         enabled={
           !showDialModal &&
           !showWhatsAppModal &&
@@ -8773,6 +8784,7 @@ const DashbaordScreen = ({ navigation }) => {
                 data={callContacts}
                 keyExtractor={item => String(item.id)}
                 keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
                 showsVerticalScrollIndicator={false}
                 ListEmptyComponent={
                   <Text style={styles.callEmptyText}>
@@ -8789,7 +8801,10 @@ const DashbaordScreen = ({ navigation }) => {
                         styles.callContactItem,
                         isSelected && styles.callContactItemSelected,
                       ]}
-                      onPress={() => setSelectedCallContact(item)}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setSelectedCallContact(item);
+                      }}
                       activeOpacity={0.75}
                     >
                       <View style={styles.callContactAvatar}>
@@ -8918,11 +8933,10 @@ const styles = StyleSheet.create({
   // ============================================================
   dashboardHeader: {
     paddingTop: Platform.OS === 'ios' ? 60 : 20,
-
-    paddingBottom: 12,
+    paddingBottom: 20,
     backgroundColor: '#5C4FC9',
-    borderBottomLeftRadius: 30,
-    borderBottomRightRadius: 30,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
     position: 'relative',
     overflow: 'hidden',
   },
@@ -8998,12 +9012,55 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    paddingHorizontal: 14,
+    minHeight: 44,
     zIndex: 1,
   },
-  logoSection: {
+  topBarLeft: {
     flex: 1,
-    width: '100%',
-    backgroundColor: '#FFF',
+    flexDirection: 'row',
+    alignItems: 'center',
+    minWidth: 0,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: 6,
+  },
+  logoIconCrop: {
+    width: 19,
+    height: 32,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  logoIconCroppedImage: {
+    position: 'absolute',
+    left: -6,
+    top: 0,
+    width: 100.7,
+    height: 32,
+  },
+  brandText: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '300',
+    letterSpacing: 0.6,
+  },
+  brandTextBold: {
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  topBarDivider: {
+    width: 1,
+    height: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.35)',
+    marginHorizontal: 10,
+    flexShrink: 0,
+  },
+  logoSection: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   logoWrapper: {
     flexDirection: 'row',
@@ -9113,8 +9170,16 @@ const styles = StyleSheet.create({
   headerIcons: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginRight: 20,
+    gap: 10,
+    marginLeft: 8,
+    flexShrink: 0,
+  },
+  topBarActionBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerIconButton: {
     width: 30,
@@ -11839,27 +11904,28 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   topBarProfile: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    marginRight: 8,
-    paddingHorizontal: 6,
+    minWidth: 0,
     gap: 8,
   },
 
   topBarProfileImage: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
     backgroundColor: '#FFFFFF',
+    flexShrink: 0,
   },
 
   topBarProfileName: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
-    maxWidth: 100,
+    flexShrink: 1,
   },
   notificationBellWrapper: {
     position: 'relative',
@@ -11869,8 +11935,8 @@ const styles = StyleSheet.create({
 
   notificationBadge: {
     position: 'absolute',
-    top: -5,
-    right: 2,
+    top: -3,
+    right: -3,
     minWidth: 18,
     height: 18,
     borderRadius: 9,
@@ -11878,7 +11944,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: '#FFFFFF',
     zIndex: 10,
   },

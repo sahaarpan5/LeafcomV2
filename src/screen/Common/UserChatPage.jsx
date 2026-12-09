@@ -26,6 +26,7 @@ import {
   doesMessageMatchPayload,
   mergeFirebaseWithOptimistic,
 } from '../../util/chatHelpers';
+import { dismissKeyboardIfOutsideInput } from '../../util/keyboardUtils';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ref, onValue } from 'firebase/database';
@@ -1798,6 +1799,7 @@ const UserChatPage = ({ navigation, route }) => {
   };
 
   const handleOpenCallModal = () => {
+    Keyboard.dismiss();
     const availableContacts = (contacts || []).filter(contact =>
       String(contact?.phoneNumber || '').trim(),
     );
@@ -1815,6 +1817,7 @@ const UserChatPage = ({ navigation, route }) => {
   };
 
   const handleSelectCallContact = contact => {
+    Keyboard.dismiss();
     setSelectedCallContact(contact);
   };
 
@@ -4339,8 +4342,13 @@ const UserChatPage = ({ navigation, route }) => {
   // ============================================================
   // RENDER: WHATSAPP COMPOSE MODAL
   // ============================================================
-  const renderWhatsappComposeModal = () => (
-    <AppModal
+  const renderWhatsappComposeModal = () => {
+    const isTemplateSelected = Boolean(
+      selectedWhatsappTemplate && selectedWhatsappTemplate.id !== 'custom',
+    );
+
+    return (
+      <AppModal
       visible={showWhatsappComposeModal}
       transparent
       animationType="none"
@@ -4453,10 +4461,10 @@ const UserChatPage = ({ navigation, route }) => {
               </TouchableOpacity>
             </View>
 
-            <View style={styles.composeBlock}>
-              <View style={styles.composeBlockHeader}>
-                <Text style={styles.composeBlockLabel}>Message Preview</Text>
-                {selectedWhatsappTemplate?.id !== 'custom' && (
+            {isTemplateSelected && (
+              <View style={styles.composeBlock}>
+                <View style={styles.composeBlockHeader}>
+                  <Text style={styles.composeBlockLabel}>Message Preview</Text>
                   <View style={styles.composeSignatureBadge}>
                     <Image
                       source={require('../../asset/document-text.png')} // Update the path as needed
@@ -4471,20 +4479,20 @@ const UserChatPage = ({ navigation, route }) => {
                       From Template
                     </Text>
                   </View>
-                )}
+                </View>
+                <TextInput
+                  style={styles.composeTextarea}
+                  disabled={true}
+                  placeholder="Write your WhatsApp message here..."
+                  placeholderTextColor={COLORS.textTertiary}
+                  value={whatsappMessagePreview}
+                  onChangeText={setWhatsappMessagePreview}
+                  multiline
+                  textAlignVertical="top"
+                />
               </View>
-              <TextInput
-                style={styles.composeTextarea}
-                disabled={true}
-                placeholder="Write your WhatsApp message here..."
-                placeholderTextColor={COLORS.textTertiary}
-                value={whatsappMessagePreview}
-                onChangeText={setWhatsappMessagePreview}
-                multiline
-                textAlignVertical="top"
-              />
-            </View>
-            {!showWhatsappSendButton && (
+            )}
+            {isTemplateSelected && !showWhatsappSendButton && (
               <TouchableOpacity
                 style={[
                   styles.whatsappSubmitBtn,
@@ -4562,11 +4570,12 @@ const UserChatPage = ({ navigation, route }) => {
               </TouchableOpacity>
             </View>
 
-            {showWhatsappSendButton && (
+            {(showWhatsappSendButton || !isTemplateSelected) && (
               <TouchableOpacity
                 style={styles.whatsappSendBtn}
                 onPress={handleSendWhatsapp}
                 activeOpacity={0.85}
+                disabled={isSendingWhatsapp}
               >
                 {isSendingWhatsapp ? (
                   <ActivityIndicator size="small" color={COLORS.textInverse} />
@@ -4597,7 +4606,8 @@ const UserChatPage = ({ navigation, route }) => {
       {whatsappTemplateModal && renderWhatsappTemplatePickerModal()}
       {whatsappNumberModal && renderWhatsappNumberPickerModal()}
     </AppModal>
-  );
+    );
+  };
 
   const renderWhatsappTemplatePickerModal = () => (
     <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
@@ -8921,7 +8931,11 @@ const UserChatPage = ({ navigation, route }) => {
         }
       >
         <View style={styles.container}>
-          {renderHeader()}
+          <View
+            style={styles.container}
+            onStartShouldSetResponderCapture={dismissKeyboardIfOutsideInput}
+          >
+            {renderHeader()}
 
           {selectedFilter !== 'all' && (
             <Animated.View
@@ -9048,6 +9062,7 @@ const UserChatPage = ({ navigation, route }) => {
                 </Text>
               </View>
             )}
+          </View>
           </View>
 
           {renderMessageTypeSelector()}
@@ -9306,6 +9321,7 @@ const UserChatPage = ({ navigation, route }) => {
               )}
               keyExtractor={item => String(item.id)}
               keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
               showsVerticalScrollIndicator={false}
               ListEmptyComponent={
                 <Text style={styles.callEmptyText}>
