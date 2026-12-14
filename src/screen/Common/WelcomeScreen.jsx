@@ -11,9 +11,10 @@ import {
   Platform,
 } from 'react-native';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+import { useResponsiveLayout } from '../../util/responsive';
 
 const WelcomeScreen = ({ onFinish }) => {
+  const { width: screenWidth, height: screenHeight } = useResponsiveLayout();
   const [progress, setProgress] = useState(0);
 
   // Animation values
@@ -234,7 +235,7 @@ const WelcomeScreen = ({ onFinish }) => {
   }, [progress]);
 
   // Exit distance - enough to move icons completely off the bottom of the screen
-  const exitDistance = SCREEN_HEIGHT;
+  const exitDistance = screenHeight;
 
   // WhatsApp icon - starts at top-left, exits off bottom
   const whatsappTransform = {
@@ -254,7 +255,7 @@ const WelcomeScreen = ({ onFinish }) => {
       {
         translateX: exitAnim1.interpolate({
           inputRange: [0, 1],
-          outputRange: [0, SCREEN_WIDTH * 0.25],
+          outputRange: [0, screenWidth * 0.25],
         }),
       },
       {
@@ -291,7 +292,7 @@ const WelcomeScreen = ({ onFinish }) => {
       {
         translateX: exitAnim2.interpolate({
           inputRange: [0, 1],
-          outputRange: [0, -SCREEN_WIDTH * 0.15],
+          outputRange: [0, -screenWidth * 0.15],
         }),
       },
       {
@@ -328,7 +329,7 @@ const WelcomeScreen = ({ onFinish }) => {
       {
         translateX: exitAnim3.interpolate({
           inputRange: [0, 1],
-          outputRange: [0, -SCREEN_WIDTH * 0.2],
+          outputRange: [0, -screenWidth * 0.2],
         }),
       },
       {
@@ -466,7 +467,12 @@ const WelcomeScreen = ({ onFinish }) => {
         ></Animated.View>
 
         {/* Loading Progress */}
-        <View style={styles.progressContainer}>
+        <View
+          style={[
+            styles.progressContainer,
+            { width: Math.min(screenWidth * 0.72, 340) },
+          ]}
+        >
           <View style={styles.progressBarTrack}>
             <Animated.View
               style={[
@@ -594,16 +600,16 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   whatsappIcon: {
-    top: SCREEN_HEIGHT * 0.18,
-    left: SCREEN_WIDTH * 0.1,
+    top: '18%',
+    left: '10%',
   },
   callIcon: {
-    top: SCREEN_HEIGHT * 0.22,
-    right: SCREEN_WIDTH * 0.1,
+    top: '22%',
+    right: '10%',
   },
   messageIcon: {
-    bottom: SCREEN_HEIGHT * 0.28,
-    right: SCREEN_WIDTH * 0.12,
+    bottom: '28%',
+    right: '12%',
   },
   iconGlowWhatsApp: {
     position: 'absolute',
@@ -741,7 +747,8 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   progressContainer: {
-    width: SCREEN_WIDTH * 0.7,
+    width: '70%',
+    maxWidth: 340,
     marginBottom: 16,
   },
   progressBarTrack: {

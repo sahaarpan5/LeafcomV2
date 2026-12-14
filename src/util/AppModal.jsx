@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Keyboard,
   Modal,
   Platform,
   StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { dismissKeyboardIfOutsideInput } from './keyboardUtils';
 
 const IOSOverlayModal = ({
   visible = false,
@@ -123,6 +125,7 @@ const IOSOverlayModal = ({
       style={styles.iosOverlayRoot}
     >
       <Animated.View
+        onStartShouldSetResponderCapture={dismissKeyboardIfOutsideInput}
         style={[
           styles.iosOverlayContainer,
           { backgroundColor: containerBackground },
@@ -146,6 +149,12 @@ const AppModal = ({
   children,
   ...rest
 }) => {
+  useEffect(() => {
+    if (visible) {
+      Keyboard.dismiss();
+    }
+  }, [visible]);
+
   if (Platform.OS !== 'ios') {
     return (
       <Modal
@@ -158,7 +167,12 @@ const AppModal = ({
         onRequestClose={onRequestClose}
         {...rest}
       >
-        {children}
+        <View
+          style={styles.iosOverlayContainer}
+          onStartShouldSetResponderCapture={dismissKeyboardIfOutsideInput}
+        >
+          {children}
+        </View>
       </Modal>
     );
   }

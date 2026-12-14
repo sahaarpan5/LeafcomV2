@@ -632,8 +632,10 @@ const styles = StyleSheet.create({
   // ================= CONTENT =================
   contentWrapper: {
     width: '100%',
+    maxWidth: 460,
+    alignSelf: 'center',
     alignItems: 'center',
-    paddingHorizontal: 25,
+    paddingHorizontal: 20,
     zIndex: 5,
   },
 

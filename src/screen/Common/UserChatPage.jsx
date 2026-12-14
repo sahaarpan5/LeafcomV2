@@ -20,12 +20,15 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import AppModal from '../../util/AppModal';
+import ContactPickerSheet from '../../util/ContactPickerSheet';
 import {
   parseChatDate,
   buildOptimisticMessage,
   doesMessageMatchPayload,
   mergeFirebaseWithOptimistic,
 } from '../../util/chatHelpers';
+import { useResponsiveLayout } from '../../util/responsive';
+import { dismissKeyboardIfOutsideInput } from '../../util/keyboardUtils';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ref, onValue } from 'firebase/database';
@@ -36,6 +39,7 @@ import Loader from '../../util/Loader';
 import RNHTMLtoPDF from 'react-native-html-to-pdf';
 import Share from 'react-native-share';
 import { getAuthToken } from '../../services/SecureTokenStorage';
+import { markMessagesAsRead } from '../../services/chatReadService';
 
 import {
   makeTelnyxCall,
@@ -112,6 +116,16 @@ const TRANSLATIONS = {
 // ============================================================
 const UserChatPage = ({ navigation, route }) => {
   const insets = useSafeAreaInsets();
+  const {
+    width: screenWidth,
+    height: screenHeight,
+    isSmallScreen,
+    isTablet,
+    drawerWidth,
+    bottomSheetMaxHeight,
+    emailBubbleMinWidth,
+    messageMaxWidth,
+  } = useResponsiveLayout();
   const topInset =
     Platform.OS === 'ios' ? insets.top : StatusBar.currentHeight || 24;
   const [myUserId, setMyUserId] = useState(
@@ -290,6 +304,7 @@ const UserChatPage = ({ navigation, route }) => {
   const [whatsappMessagePreview, setWhatsappMessagePreview] = useState('');
   const [selectedWhatsappNumber, setSelectedWhatsappNumber] =
     useState(whatsapp);
+  const [pendingWhatsappContact, setPendingWhatsappContact] = useState(null);
 
   const [isFetchingWhatsappContent, setIsFetchingWhatsappContent] =
     useState(false);
@@ -408,6 +423,7 @@ const UserChatPage = ({ navigation, route }) => {
   const pendingIncomingMessageIdRef = useRef(null);
   const optimisticMessagesRef = useRef([]);
   const latestMessagesRef = useRef([]);
+  const lastMarkedUnreadKeyRef = useRef(null);
   const shouldScrollToBottomRef = useRef(false);
 
   const initialScrollTimerRef = useRef(null);
@@ -536,6 +552,13 @@ const UserChatPage = ({ navigation, route }) => {
   // ============================================================
   // LOAD CHAT MESSAGES FROM FIREBASE
   // ============================================================
+
+  useEffect(() => {
+    lastMarkedUnreadKeyRef.current = null;
+    if (selectedUserId) {
+      markMessagesAsRead(selectedUserId);
+    }
+  }, [selectedUserId]);
 
   useEffect(() => {
     let unsubscribe = null;
@@ -749,6 +772,22 @@ const UserChatPage = ({ navigation, route }) => {
 
               setMessages(mergedMessages);
               setIsLoadingMessages(false);
+
+              const latestUnreadIncoming = [...firebaseMessages]
+                .reverse()
+                .find(
+                  msg =>
+                    !msg.isRead &&
+                    msg.firebaseSenderId &&
+                    msg.firebaseSenderId !== MY_USER_ID,
+                );
+              if (
+                latestUnreadIncoming &&
+                lastMarkedUnreadKeyRef.current !== latestUnreadIncoming.id
+              ) {
+                lastMarkedUnreadKeyRef.current = latestUnreadIncoming.id;
+                markMessagesAsRead(selectedUserId);
+              }
               if (initialScrollTimerRef.current) {
                 clearTimeout(initialScrollTimerRef.current);
                 initialScrollTimerRef.current = null;
@@ -1628,13 +1667,17 @@ const UserChatPage = ({ navigation, route }) => {
             ? `(${item.phone1_country_code}) ${item.phone1 || ''}`
             : item.phone1 || '',
 
-          phoneNumber: item.phone1_country_code
-            ? `${item.phone1_country_code}${item.phone1 || ''}`
-            : item.phone1 || '',
+          phoneNumber: item.phone1
+            ? item.phone1_country_code
+              ? `${item.phone1_country_code}${item.phone1}`
+              : item.phone1
+            : '',
 
-          whatsapp: item.whatsapp_country_code
-            ? `${item.whatsapp_country_code}${item.whatsapp || ''}`
-            : item.whatsapp || '',
+          whatsapp: item.whatsapp
+            ? item.whatsapp_country_code
+              ? `${item.whatsapp_country_code}${item.whatsapp}`
+              : item.whatsapp
+            : '',
 
           address: [
             item.address1,
@@ -1798,6 +1841,7 @@ const UserChatPage = ({ navigation, route }) => {
   };
 
   const handleOpenCallModal = () => {
+    Keyboard.dismiss();
     const availableContacts = (contacts || []).filter(contact =>
       String(contact?.phoneNumber || '').trim(),
     );
@@ -1815,6 +1859,7 @@ const UserChatPage = ({ navigation, route }) => {
   };
 
   const handleSelectCallContact = contact => {
+    Keyboard.dismiss();
     setSelectedCallContact(contact);
   };
 
@@ -2169,7 +2214,7 @@ const UserChatPage = ({ navigation, route }) => {
     } else {
       Animated.parallel([
         Animated.timing(heightAnim, {
-          toValue: SCREEN_HEIGHT,
+          toValue: screenHeight,
           duration: 250,
           easing: Easing.in(Easing.cubic),
           useNativeDriver: true,
@@ -2201,7 +2246,7 @@ const UserChatPage = ({ navigation, route }) => {
     } else {
       Animated.parallel([
         Animated.timing(xAnim, {
-          toValue: -SIDE_DRAWER_WIDTH,
+          toValue: -drawerWidth,
           duration: 250,
           easing: Easing.in(Easing.cubic),
           useNativeDriver: true,
@@ -2300,7 +2345,7 @@ const UserChatPage = ({ navigation, route }) => {
     } else {
       Animated.parallel([
         Animated.timing(expandedSheetHeight, {
-          toValue: SCREEN_HEIGHT,
+          toValue: screenHeight,
           duration: 250,
           easing: Easing.in(Easing.cubic),
           useNativeDriver: true,
@@ -3898,7 +3943,7 @@ const UserChatPage = ({ navigation, route }) => {
     const chartHeight = 180;
     const yAxisWidth = 28;
     const xAxisHeight = 28;
-    const plotWidth = SCREEN_WIDTH - 72 - yAxisWidth;
+    const plotWidth = Math.max(160, screenWidth - 72 - yAxisWidth);
     const plotHeight = chartHeight - xAxisHeight;
 
     const points = data.map((item, index) => {
@@ -4339,8 +4384,13 @@ const UserChatPage = ({ navigation, route }) => {
   // ============================================================
   // RENDER: WHATSAPP COMPOSE MODAL
   // ============================================================
-  const renderWhatsappComposeModal = () => (
-    <AppModal
+  const renderWhatsappComposeModal = () => {
+    const isTemplateSelected = Boolean(
+      selectedWhatsappTemplate && selectedWhatsappTemplate.id !== 'custom',
+    );
+
+    return (
+      <AppModal
       visible={showWhatsappComposeModal}
       transparent
       animationType="none"
@@ -4364,20 +4414,31 @@ const UserChatPage = ({ navigation, route }) => {
         <Animated.View
           style={[
             styles.whatsappComposeSheetContent,
-            { transform: [{ translateY: whatsappComposeSheetHeight }] },
+            {
+              maxHeight: Math.round(screenHeight * 0.9),
+              maxWidth: isTablet ? 600 : '100%',
+              alignSelf: 'center',
+              width: '100%',
+              transform: [{ translateY: whatsappComposeSheetHeight }],
+            },
           ]}
         >
           <View style={styles.sheetHandleWrap}>
             <View style={styles.sheetHandle} />
           </View>
 
-          <View style={styles.whatsappComposeHeader}>
+          <View
+            style={[
+              styles.whatsappComposeHeader,
+              isSmallScreen && { paddingHorizontal: SPACING.md },
+            ]}
+          >
             <View style={styles.whatsappComposeHeaderDecor}>
               <View style={styles.whatsappComposeDecorCircle1} />
               <View style={styles.whatsappComposeDecorCircle2} />
             </View>
             <View style={styles.whatsappComposeHeaderTop}>
-              <View style={styles.whatsappComposeTitleWrap}>
+              <View style={[styles.whatsappComposeTitleWrap, { minWidth: 0 }]}>
                 <View style={styles.whatsappComposeTitleIcon}>
                   <Image
                     source={require('../../asset/whatsapp.png')} // Update the path as needed
@@ -4388,8 +4449,16 @@ const UserChatPage = ({ navigation, route }) => {
                     }}
                   />
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.whatsappComposeTitle}>Send WhatsApp</Text>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text
+                    style={[
+                      styles.whatsappComposeTitle,
+                      isSmallScreen && { fontSize: 16 },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    Send WhatsApp
+                  </Text>
                   <Text
                     style={styles.whatsappComposeSubtitle}
                     numberOfLines={1}
@@ -4418,7 +4487,10 @@ const UserChatPage = ({ navigation, route }) => {
 
           <ScrollView
             style={styles.whatsappComposeBody}
-            contentContainerStyle={styles.whatsappComposeBodyContent}
+            contentContainerStyle={[
+              styles.whatsappComposeBodyContent,
+              isSmallScreen && { padding: SPACING.md },
+            ]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
@@ -4453,10 +4525,10 @@ const UserChatPage = ({ navigation, route }) => {
               </TouchableOpacity>
             </View>
 
-            <View style={styles.composeBlock}>
-              <View style={styles.composeBlockHeader}>
-                <Text style={styles.composeBlockLabel}>Message Preview</Text>
-                {selectedWhatsappTemplate?.id !== 'custom' && (
+            {isTemplateSelected && (
+              <View style={styles.composeBlock}>
+                <View style={styles.composeBlockHeader}>
+                  <Text style={styles.composeBlockLabel}>Message Preview</Text>
                   <View style={styles.composeSignatureBadge}>
                     <Image
                       source={require('../../asset/document-text.png')} // Update the path as needed
@@ -4471,20 +4543,20 @@ const UserChatPage = ({ navigation, route }) => {
                       From Template
                     </Text>
                   </View>
-                )}
+                </View>
+                <TextInput
+                  style={styles.composeTextarea}
+                  disabled={true}
+                  placeholder="Write your WhatsApp message here..."
+                  placeholderTextColor={COLORS.textTertiary}
+                  value={whatsappMessagePreview}
+                  onChangeText={setWhatsappMessagePreview}
+                  multiline
+                  textAlignVertical="top"
+                />
               </View>
-              <TextInput
-                style={styles.composeTextarea}
-                disabled={true}
-                placeholder="Write your WhatsApp message here..."
-                placeholderTextColor={COLORS.textTertiary}
-                value={whatsappMessagePreview}
-                onChangeText={setWhatsappMessagePreview}
-                multiline
-                textAlignVertical="top"
-              />
-            </View>
-            {!showWhatsappSendButton && (
+            )}
+            {isTemplateSelected && !showWhatsappSendButton && (
               <TouchableOpacity
                 style={[
                   styles.whatsappSubmitBtn,
@@ -4533,10 +4605,19 @@ const UserChatPage = ({ navigation, route }) => {
               <Text style={styles.composeFieldLabel}>To (WhatsApp Number)</Text>
               <TouchableOpacity
                 style={styles.composeToSelect}
-                onPress={() => setWhatsappNumberModal(true)}
+                onPress={() => {
+                  const matched = (contacts || []).find(
+                    c =>
+                      String(c?.whatsapp || '').trim() &&
+                      String(c?.whatsapp || '').trim() ===
+                        String(selectedWhatsappNumber || '').trim(),
+                  );
+                  setPendingWhatsappContact(matched || null);
+                  setWhatsappNumberModal(true);
+                }}
                 activeOpacity={0.7}
               >
-                <View style={styles.whatsappNumberLeft}>
+                <View style={[styles.whatsappNumberLeft, { minWidth: 0 }]}>
                   <Image
                     source={require('../../asset/whatsapp.png')} // Update the path as needed
                     style={{
@@ -4562,11 +4643,12 @@ const UserChatPage = ({ navigation, route }) => {
               </TouchableOpacity>
             </View>
 
-            {showWhatsappSendButton && (
+            {(showWhatsappSendButton || !isTemplateSelected) && (
               <TouchableOpacity
                 style={styles.whatsappSendBtn}
                 onPress={handleSendWhatsapp}
                 activeOpacity={0.85}
+                disabled={isSendingWhatsapp}
               >
                 {isSendingWhatsapp ? (
                   <ActivityIndicator size="small" color={COLORS.textInverse} />
@@ -4597,14 +4679,23 @@ const UserChatPage = ({ navigation, route }) => {
       {whatsappTemplateModal && renderWhatsappTemplatePickerModal()}
       {whatsappNumberModal && renderWhatsappNumberPickerModal()}
     </AppModal>
-  );
+    );
+  };
 
   const renderWhatsappTemplatePickerModal = () => (
     <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
       <TouchableWithoutFeedback onPress={() => setWhatsappTemplateModal(false)}>
         <View style={StyleSheet.absoluteFill} />
       </TouchableWithoutFeedback>
-      <View style={styles.dropdownCard}>
+      <View
+        style={[
+          styles.dropdownCard,
+          {
+            maxWidth: isTablet ? 520 : Math.min(screenWidth - 28, 420),
+            maxHeight: Math.round(screenHeight * 0.72),
+          },
+        ]}
+      >
               <View style={styles.dropdownHeader}>
                 <View
                   style={[
@@ -4710,86 +4801,35 @@ const UserChatPage = ({ navigation, route }) => {
   );
 
   const renderWhatsappNumberPickerModal = () => (
-    <View style={[styles.modalBackdrop, styles.inModalOverlay]}>
-      <TouchableWithoutFeedback onPress={() => setWhatsappNumberModal(false)}>
-        <View style={StyleSheet.absoluteFill} />
-      </TouchableWithoutFeedback>
-      <View style={styles.dropdownCard}>
-              <View style={styles.dropdownHeader}>
-                <View
-                  style={[
-                    styles.dropdownIconWrap,
-                    { backgroundColor: COLORS.whatsappSoft },
-                  ]}
-                >
-                  <Image
-                    source={require('../../asset/whatsapp.png')} // Update the path as needed
-                    style={{
-                      width: 22,
-                      height: 22,
-                      resizeMode: 'contain',
-                    }}
-                  />
-                </View>
-                <Text style={styles.dropdownTitle}>Choose Number</Text>
-                <TouchableOpacity
-                  onPress={() => setWhatsappNumberModal(false)}
-                  activeOpacity={0.7}
-                >
-                  <Image
-                    source={require('../../asset/close.png')} // Update the path as needed
-                    style={{
-                      width: 18,
-                      height: 18,
-                      resizeMode: 'contain',
-                      tintColor: COLORS.textSecondary,
-                    }}
-                  />
-                </TouchableOpacity>
-              </View>
-              <ScrollView
-                style={styles.dropdownBody}
-                showsVerticalScrollIndicator={false}
-              >
-                {contacts.map(c => {
-                  const isActive = selectedWhatsappNumber === c.whatsapp;
-                  return (
-                    <TouchableOpacity
-                      key={c.id}
-                      style={[
-                        styles.emailToOption,
-                        isActive && styles.emailToOptionActive,
-                      ]}
-                      onPress={() => {
-                        setSelectedWhatsappNumber(c.whatsapp);
-                        setWhatsappNumberModal(false);
-                      }}
-                      activeOpacity={0.7}
-                    >
-                      <Image source={c.image} style={styles.emailToAvatar} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.emailToName}>{c.name}</Text>
-                        <Text style={styles.emailToAddress} numberOfLines={1}>
-                          {c.whatsapp}
-                        </Text>
-                      </View>
-                      {isActive && (
-                        <Image
-                          source={require('../../asset/checkmark-circle.png')} // Update the path as needed
-                          style={{
-                            width: 18,
-                            height: 18,
-                            resizeMode: 'contain',
-                            tintColor: COLORS.primary,
-                          }}
-                        />
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-    </View>
+    <ContactPickerSheet
+      inModal
+      title="Select Contact"
+      subtitle="Choose a WhatsApp number"
+      contacts={contacts}
+      numberKey="whatsapp"
+      selectedId={pendingWhatsappContact?.id}
+      selectedNumber={
+        pendingWhatsappContact?.whatsapp || selectedWhatsappNumber
+      }
+      onSelectContact={contact => {
+        Keyboard.dismiss();
+        setPendingWhatsappContact(contact);
+      }}
+      onConfirm={() => {
+        const chosenNumber = String(
+          pendingWhatsappContact?.whatsapp || selectedWhatsappNumber || '',
+        ).trim();
+        if (!chosenNumber) {
+          return;
+        }
+        setSelectedWhatsappNumber(chosenNumber);
+        setWhatsappNumberModal(false);
+      }}
+      onClose={() => setWhatsappNumberModal(false)}
+      confirmLabel="Use Selected Number"
+      confirmIconSource={require('../../asset/whatsapp.png')}
+      emptyText="No WhatsApp numbers available."
+    />
   );
 
   // ============================================================
@@ -7151,6 +7191,7 @@ const UserChatPage = ({ navigation, route }) => {
           style={[
             styles.sideDrawer,
             {
+              width: drawerWidth,
               opacity: contactSheetOpacity,
               transform: [
                 {
@@ -7458,6 +7499,7 @@ const UserChatPage = ({ navigation, route }) => {
             style={[
               styles.sideDrawer,
               {
+                width: drawerWidth,
                 opacity: translateSheetOpacity,
                 transform: [{ translateX: translateDrawerX }],
               },
@@ -7634,26 +7676,45 @@ const UserChatPage = ({ navigation, route }) => {
         <View style={[styles.decorCircle, styles.decorCircle3]} />
       </View>
 
-      <View style={styles.headerMain}>
+      <View
+        style={[
+          styles.headerMain,
+          isSmallScreen && { paddingHorizontal: SPACING.md, gap: SPACING.sm },
+        ]}
+      >
         <TouchableOpacity
-          style={styles.backBtn}
+          style={[
+            styles.backBtn,
+            isSmallScreen && { width: 36, height: 36 },
+          ]}
           onPress={() => navigation?.goBack()}
           activeOpacity={0.7}
         >
           <Image
             source={require('../../asset/close-circle.png')} // Update the path as needed
             style={{
-              width: 22,
-              height: 22,
+              width: isSmallScreen ? 20 : 22,
+              height: isSmallScreen ? 20 : 22,
               resizeMode: 'contain',
               tintColor: COLORS.textInverse,
             }}
           />
         </TouchableOpacity>
 
-        <View style={styles.senderInfo}>
+        <View
+          style={[
+            styles.senderInfo,
+            isSmallScreen && { gap: SPACING.sm },
+          ]}
+        >
           <View style={styles.avatarWrapper}>
-            <Image source={sender.image} style={styles.avatar} />
+            <Image
+              source={sender.image}
+              style={[
+                styles.avatar,
+                isSmallScreen && { width: 42, height: 42 },
+              ]}
+            />
             <View
               style={[
                 styles.statusIndicator,
@@ -7670,7 +7731,14 @@ const UserChatPage = ({ navigation, route }) => {
           <View style={styles.senderTextWrap}>
             <View style={styles.nameRow}>
               <View style={styles.senderRow}>
-                <Text style={styles.senderName} numberOfLines={1}>
+                <Text
+                  style={[
+                    styles.senderName,
+                    isSmallScreen && { fontSize: 16 },
+                  ]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
                   {sender.name}
                 </Text>
               </View>
@@ -7947,7 +8015,13 @@ const UserChatPage = ({ navigation, route }) => {
               />
             )}
 
-            <View style={[styles.msgContainer, isMe && styles.msgContainerMe]}>
+            <View
+              style={[
+                styles.msgContainer,
+                { maxWidth: messageMaxWidth },
+                isMe && styles.msgContainerMe,
+              ]}
+            >
               <View
                 style={[
                   styles.typeBadge,
@@ -7974,18 +8048,23 @@ const UserChatPage = ({ navigation, route }) => {
               <View
                 style={[
                   styles.emailBubble,
+                  { minWidth: emailBubbleMinWidth, maxWidth: '100%' },
                   isMe ? styles.emailBubbleMe : styles.emailBubbleOther,
                 ]}
               >
                 <View style={styles.emailRow}>
-                  <Text style={styles.emailLabel}>To:</Text>
+                  <Text style={styles.emailLabel} numberOfLines={1}>
+                    To:
+                  </Text>
                   <Text style={styles.emailValue} numberOfLines={1}>
                     {emailTo || '-'}
                   </Text>
                 </View>
 
                 <View style={styles.emailRow}>
-                  <Text style={styles.emailLabel}>Subject:</Text>
+                  <Text style={styles.emailLabel} numberOfLines={1}>
+                    Subject:
+                  </Text>
                   <Text style={styles.emailValue} numberOfLines={1}>
                     {emailSubject}
                   </Text>
@@ -8114,7 +8193,13 @@ const UserChatPage = ({ navigation, route }) => {
             />
           )}
 
-          <View style={[styles.msgContainer, isMe && styles.msgContainerMe]}>
+          <View
+            style={[
+              styles.msgContainer,
+              { maxWidth: messageMaxWidth },
+              isMe && styles.msgContainerMe,
+            ]}
+          >
             <View
               style={[
                 styles.typeBadge,
@@ -8690,7 +8775,7 @@ const UserChatPage = ({ navigation, route }) => {
             <Animated.View
               style={[
                 styles.bottomSheetContent,
-                { transform: [{ translateY: messageSheetHeight }] },
+                { maxHeight: bottomSheetMaxHeight, transform: [{ translateY: messageSheetHeight }] },
               ]}
             >
               <View style={styles.sheetHandleWrap}>
@@ -8921,7 +9006,11 @@ const UserChatPage = ({ navigation, route }) => {
         }
       >
         <View style={styles.container}>
-          {renderHeader()}
+          <View
+            style={styles.container}
+            onStartShouldSetResponderCapture={dismissKeyboardIfOutsideInput}
+          >
+            {renderHeader()}
 
           {selectedFilter !== 'all' && (
             <Animated.View
@@ -9048,6 +9137,7 @@ const UserChatPage = ({ navigation, route }) => {
                 </Text>
               </View>
             )}
+          </View>
           </View>
 
           {renderMessageTypeSelector()}
@@ -9276,106 +9366,20 @@ const UserChatPage = ({ navigation, route }) => {
         statusBarTranslucent
         onRequestClose={() => setShowCallModal(false)}
       >
-        <View style={styles.callModalOverlay}>
-          <TouchableWithoutFeedback onPress={() => setShowCallModal(false)}>
-            <View style={styles.callModalBackdrop} />
-          </TouchableWithoutFeedback>
-
-          <View style={styles.callModalContainer}>
-            <View style={styles.callModalHeader}>
-              <View>
-                <Text style={styles.callModalTitle}>Select Contact</Text>
-
-                <Text style={styles.callModalSubtitle}>
-                  Choose a phone number to call
-                </Text>
-              </View>
-
-              <TouchableOpacity
-                onPress={() => setShowCallModal(false)}
-                style={styles.callCloseButton}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.callCloseText}>✕</Text>
-              </TouchableOpacity>
-            </View>
-
-            <FlatList
-              data={(contacts || []).filter(contact =>
-                String(contact?.phoneNumber || '').trim(),
-              )}
-              keyExtractor={item => String(item.id)}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              ListEmptyComponent={
-                <Text style={styles.callEmptyText}>
-                  No phone numbers available.
-                </Text>
-              }
-              renderItem={({ item }) => {
-                const isSelected =
-                  String(selectedCallContact?.id) === String(item.id);
-
-                return (
-                  <TouchableOpacity
-                    style={[
-                      styles.callContactItem,
-                      isSelected && styles.callContactItemSelected,
-                    ]}
-                    onPress={() => handleSelectCallContact(item)}
-                    activeOpacity={0.75}
-                  >
-                    <View style={styles.callContactAvatar}>
-                      <Text style={styles.callContactAvatarText}>
-                        {(item.name || 'C').charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
-
-                    <View style={styles.callContactInfo}>
-                      <Text style={styles.callContactName}>
-                        {item.name || 'Unnamed Contact'}
-                      </Text>
-
-                      {!!item.role && (
-                        <Text style={styles.callContactRole}>{item.role}</Text>
-                      )}
-
-                      <Text style={styles.callContactNumber}>
-                        {item.phoneNumber}
-                      </Text>
-                    </View>
-
-                    <View style={styles.callRadioOuter}>
-                      {isSelected && <View style={styles.callRadioInner} />}
-                    </View>
-                  </TouchableOpacity>
-                );
-              }}
-            />
-
-            <TouchableOpacity
-              style={[
-                styles.startCallButton,
-                (!selectedCallContact || isCalling) &&
-                  styles.startCallButtonDisabled,
-              ]}
-              onPress={handleStartTelnyxCall}
-              disabled={!selectedCallContact || isCalling}
-              activeOpacity={0.8}
-            >
-              {isCalling ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <>
-                  <Text style={styles.startCallIcon}>☎</Text>
-                  <Text style={styles.startCallButtonText}>
-                    Call Selected Number
-                  </Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
+        <ContactPickerSheet
+          title="Select Contact"
+          subtitle="Choose a phone number to call"
+          contacts={contacts}
+          numberKey="phoneNumber"
+          selectedId={selectedCallContact?.id}
+          onSelectContact={handleSelectCallContact}
+          onConfirm={handleStartTelnyxCall}
+          onClose={() => setShowCallModal(false)}
+          confirmLabel="Call Selected Number"
+          confirmIconText="☎"
+          confirmLoading={isCalling}
+          emptyText="No phone numbers available."
+        />
       </AppModal>
 
       <AppModal
@@ -9516,6 +9520,7 @@ const styles = StyleSheet.create({
   },
   senderInfo: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.md,
@@ -9538,18 +9543,22 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: COLORS.primaryDark,
   },
-  senderTextWrap: { flex: 1 },
+  senderTextWrap: { flex: 1, minWidth: 0 },
   nameRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 6,
     marginBottom: 4,
+    minWidth: 0,
+    width: '100%',
   },
   senderName: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '700',
     color: COLORS.textInverse,
     letterSpacing: -0.3,
+    flexShrink: 1,
+    minWidth: 0,
     fontFamily: 'sans-serif',
   },
 
@@ -9561,6 +9570,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     position: 'relative',
+    flexShrink: 0,
   },
   contactCardBadge: {
     position: 'absolute',
@@ -9590,6 +9600,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.2)',
     justifyContent: 'center',
     alignItems: 'center',
+    flexShrink: 0,
   },
   typeRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   typeDot: { width: 6, height: 6, borderRadius: RADIUS.full },
@@ -9604,6 +9615,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     flex: 1,
+    minWidth: 0,
   },
 
   statusBadge: {
@@ -9871,18 +9883,26 @@ const styles = StyleSheet.create({
     borderLeftWidth: 3,
     borderLeftColor: COLORS.warning,
   },
-  emailRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
+  emailRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 4,
+    width: '100%',
+  },
   emailLabel: {
     fontSize: 11,
     fontWeight: '700',
     color: COLORS.textSecondary,
-    width: 52,
+    minWidth: 56,
+    marginRight: 6,
+    flexShrink: 0,
     fontFamily: 'sans-serif',
   },
   emailValue: {
     fontSize: 12,
     color: COLORS.textPrimary,
     flex: 1,
+    minWidth: 0,
     fontWeight: '500',
     fontFamily: 'sans-serif',
   },
@@ -12389,12 +12409,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     width: '100%',
-    gap: 8,
+    minWidth: 0,
+    flexWrap: 'wrap',
+    gap: 6,
   },
 
   typeRow: {
     flexShrink: 1,
-    maxWidth: '35%',
+    minWidth: 0,
+    maxWidth: '38%',
     flexDirection: 'row',
     alignItems: 'center',
   },
@@ -12408,15 +12431,17 @@ const styles = StyleSheet.create({
 
   actionsRow: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: 4,
+    flexWrap: 'wrap',
+    gap: 3,
   },
 
   actionBtn: {
-    paddingVertical: 5,
-    paddingHorizontal: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
   },
 
   actionBtnIcon: {

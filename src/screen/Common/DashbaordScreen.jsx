@@ -21,6 +21,10 @@ import {
   Keyboard,
 } from 'react-native';
 import AppModal from '../../util/AppModal';
+import ContactPickerSheet from '../../util/ContactPickerSheet';
+import { parseServerDateTime } from '../../util/chatHelpers';
+import { useResponsiveLayout } from '../../util/responsive';
+import { dismissKeyboardIfOutsideInput } from '../../util/keyboardUtils';
 import Loader from '../../util/Loader';
 import { ref, onValue } from 'firebase/database';
 import { database } from '../../config/firebaseConfig';
@@ -28,6 +32,10 @@ import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Pdf from 'react-native-pdf';
 import { getAuthToken } from '../../services/SecureTokenStorage';
+import {
+  markGroupMessagesAsRead,
+  markMessagesAsRead,
+} from '../../services/chatReadService';
 
 
 import {
@@ -43,6 +51,13 @@ const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get('window');
 // MAIN COMPONENT
 // ============================================================
 const DashbaordScreen = ({ navigation }) => {
+  const {
+    width: screenWidth,
+    height: screenHeight,
+    isSmallScreen,
+    drawerWidth,
+    sideNavWidth,
+  } = useResponsiveLayout();
   // ============================================================
   // STATE MANAGEMENT
   // ============================================================
@@ -158,6 +173,10 @@ const DashbaordScreen = ({ navigation }) => {
   // Contact filter states
   const [contactSearch, setContactSearch] = useState('');
   const [selectedUserType, setSelectedUserType] = useState('all');
+  const [selectedDirectoryUserId, setSelectedDirectoryUserId] = useState(null);
+  const [selectedActivityId, setSelectedActivityId] = useState(null);
+  const hasMountedRef = useRef(false);
+  const pendingReadPromiseRef = useRef(null);
   const [countrySearch, setCountrySearch] = useState('');
 
   // Email states
@@ -318,13 +337,13 @@ const DashbaordScreen = ({ navigation }) => {
       }).start();
     } else {
       Animated.spring(sidebarAnim, {
-        toValue: SCREEN_WIDTH,
+        toValue: screenWidth,
         useNativeDriver: true,
         tension: 65,
         friction: 11,
       }).start();
     }
-  }, [showMessageSidebar]);
+  }, [showMessageSidebar, screenWidth]);
 
   useEffect(() => {
     fetchProfileInfo();
@@ -336,6 +355,148 @@ const DashbaordScreen = ({ navigation }) => {
   useEffect(() => {
     fetchSignatures();
   }, []);
+
+  useEffect(() => {
+    if (!navigation?.addListener) return;
+    const unsubscribe = navigation.addListener('focus', async () => {
+      if (!hasMountedRef.current) {
+        hasMountedRef.current = true;
+        return;
+      }
+      if (pendingReadPromiseRef.current) {
+        await pendingReadPromiseRef.current.catch(() => {});
+      }
+      fetchUsers(1, false);
+      fetchContacts(1, false);
+      fetchUserTypes();
+    });
+    return unsubscribe;
+  }, [navigation]);
+
+  const markConversationAsRead = (targetSenderId, options = {}) => {
+    const isGroupChat = Boolean(options?.isGroupChat);
+    const chatGroupId =
+      options?.chatGroupId === undefined || options?.chatGroupId === null
+        ? ''
+        : String(options.chatGroupId).trim();
+
+    if (isGroupChat) {
+      if (!chatGroupId) return;
+
+      const readPromise = markGroupMessagesAsRead(chatGroupId);
+      pendingReadPromiseRef.current = readPromise;
+      readPromise.finally(() => {
+        fetchUsers(1, false);
+        fetchUserTypes();
+      });
+
+      const groupNameLower = String(options?.groupName || '')
+        .trim()
+        .toLowerCase();
+      const senderStr =
+        targetSenderId !== undefined && targetSenderId !== null
+          ? String(targetSenderId).trim()
+          : '';
+
+      const matchesGroup = entry => {
+        const entryGroupId = String(
+          entry?.group_id ??
+            entry?.groupId ??
+            entry?.originalData?.group_id ??
+            '',
+        ).trim();
+        if (entryGroupId && entryGroupId === chatGroupId) return true;
+
+        const entryIsGroup =
+          entry?.source === 'group' ||
+          entry?.originalData?.source === 'group' ||
+          entry?.isChatGroup === true;
+        if (!entryIsGroup) return false;
+
+        if (groupNameLower) {
+          const entryName = String(
+            entry?.group_name ??
+              entry?.originalData?.group_name ??
+              entry?.userName ??
+              entry?.name ??
+              '',
+          )
+            .trim()
+            .toLowerCase();
+          if (entryName && entryName === groupNameLower) return true;
+        }
+
+        return (
+          Boolean(senderStr) &&
+          String(entry?.senderId ?? entry?.originalData?.sender_id ?? '') ===
+            senderStr
+        );
+      };
+
+      setUserList(prev =>
+        prev.map(u => (matchesGroup(u) ? { ...u, unread: 0 } : u)),
+      );
+      setContacts(prev =>
+        prev.map(c => (matchesGroup(c) ? { ...c, unread: 0 } : c)),
+      );
+      setActivityData(prev =>
+        prev.map(a =>
+          matchesGroup(a)
+            ? { ...a, unreadCount: 0, notSeenCount: 0, isReadStatus: 1 }
+            : a,
+        ),
+      );
+      setMessages(prev =>
+        prev.map(m =>
+          matchesGroup(m) ? { ...m, isRead: true, unreadCount: 0 } : m,
+        ),
+      );
+      return;
+    }
+
+    if (
+      targetSenderId === undefined ||
+      targetSenderId === null ||
+      targetSenderId === ''
+    ) {
+      return;
+    }
+
+    const idStr = String(targetSenderId).trim();
+    if (!idStr) return;
+
+    const readPromise = markMessagesAsRead(idStr);
+    pendingReadPromiseRef.current = readPromise;
+    readPromise.finally(() => {
+      fetchUsers(1, false);
+      fetchUserTypes();
+    });
+
+    setUserList(prev =>
+      prev.map(u =>
+        String(u.sender_id ?? u.id) === idStr ? { ...u, unread: 0 } : u,
+      ),
+    );
+    setContacts(prev =>
+      prev.map(c =>
+        String(c.sender_id ?? c.id) === idStr ? { ...c, unread: 0 } : c,
+      ),
+    );
+    setActivityData(prev =>
+      prev.map(a =>
+        String(a.senderId ?? a.originalData?.sender_id ?? '') === idStr
+          ? { ...a, unreadCount: 0, notSeenCount: 0, isReadStatus: 1 }
+          : a,
+      ),
+    );
+    setMessages(prev =>
+      prev.map(m =>
+        String(m.senderId ?? m.originalData?.sender_id ?? '') === idStr
+          ? { ...m, isRead: true, unreadCount: 0 }
+          : m,
+      ),
+    );
+  };
 
   // useEffect(() => {
   //   fetchContacts(1, false);
@@ -470,9 +631,13 @@ const DashbaordScreen = ({ navigation }) => {
               // ==========================================
 
               const itemDateTime = item.dateTime || '';
-
-              const itemTimestamp = itemDateTime
-                ? new Date(itemDateTime).getTime() || 0
+              const parsedItemDate = parseServerDateTime(
+                itemDateTime,
+                item.date,
+                item.time,
+              );
+              const itemTimestamp = parsedItemDate
+                ? parsedItemDate.getTime()
                 : 0;
 
               // ==========================================
@@ -968,14 +1133,12 @@ const DashbaordScreen = ({ navigation }) => {
         const conversationId = `${item.source}_${senderId}`;
 
         const rawDateTime = item.dateTime || '';
-
-        const parsedTimestamp = rawDateTime
-          ? new Date(rawDateTime).getTime()
-          : 0;
-
-        const timestamp = Number.isFinite(parsedTimestamp)
-          ? parsedTimestamp
-          : 0;
+        const parsedMessageDate = parseServerDateTime(
+          rawDateTime,
+          item.date,
+          item.time,
+        );
+        const timestamp = parsedMessageDate ? parsedMessageDate.getTime() : 0;
 
         const isUnread = Number(item.is_read_status) === 0;
 
@@ -1001,6 +1164,8 @@ const DashbaordScreen = ({ navigation }) => {
 
             lastMessage: messageText,
             dateTime: rawDateTime,
+            date: item.date || '',
+            time: item.time || '',
             timestamp,
             isRead: !isUnread,
             unreadCount: isUnread ? 1 : 0,
@@ -1036,6 +1201,8 @@ const DashbaordScreen = ({ navigation }) => {
 
           existing.lastMessage = messageText;
           existing.dateTime = rawDateTime;
+          existing.date = item.date || '';
+          existing.time = item.time || '';
           existing.timestamp = timestamp;
           existing.isRead = !isUnread;
           existing.firebaseKey = item.firebaseKey;
@@ -1127,8 +1294,18 @@ const DashbaordScreen = ({ navigation }) => {
 
     setMessages(prevMessages =>
       [...prevMessages].sort((a, b) => {
-        const dateA = new Date(a.dateTime || 0).getTime();
-        const dateB = new Date(b.dateTime || 0).getTime();
+        const dateA =
+          parseServerDateTime(
+            a.dateTime,
+            a.date || a.originalData?.date,
+            a.time || a.originalData?.time,
+          )?.getTime() || 0;
+        const dateB =
+          parseServerDateTime(
+            b.dateTime,
+            b.date || b.originalData?.date,
+            b.time || b.originalData?.time,
+          )?.getTime() || 0;
 
         return dateB - dateA; // Latest date/time first
       }),
@@ -1564,9 +1741,9 @@ const DashbaordScreen = ({ navigation }) => {
 
     if (!dateTime) return false;
 
-    const activityDate = new Date(dateTime);
+    const activityDate = parseServerDateTime(dateTime);
 
-    if (Number.isNaN(activityDate.getTime())) return false;
+    if (!activityDate || Number.isNaN(activityDate.getTime())) return false;
 
     const now = new Date();
 
@@ -1706,13 +1883,16 @@ const DashbaordScreen = ({ navigation }) => {
     return messages.filter(msg => !msg.isRead).length;
   };
 
-  const getTimeAgo = dateTime => {
-    if (!dateTime) return '';
+  const getTimeAgo = (dateTime, fallbackDate = '', fallbackTime = '') => {
+    if (!dateTime && !fallbackDate) return '';
 
-    // Firebase format: "2026-10-06T07:13:52"
-    const messageDate = new Date(dateTime);
+    const messageDate = parseServerDateTime(
+      dateTime,
+      fallbackDate,
+      fallbackTime,
+    );
 
-    if (isNaN(messageDate.getTime())) return '';
+    if (!messageDate || isNaN(messageDate.getTime())) return '';
 
     const now = new Date();
     const diffMs = Math.max(0, now.getTime() - messageDate.getTime());
@@ -2312,7 +2492,7 @@ const DashbaordScreen = ({ navigation }) => {
         type: type || 'All',
         sub_type: subType || '',
         search_text: '',
-        is_show_all: isShowAll ? 1 : false,
+        is_show_all: isShowAll ? 1 : 0,
         per_page: 10,
         page: pageNumber,
         sort_by: sortBy,
@@ -2918,6 +3098,7 @@ const DashbaordScreen = ({ navigation }) => {
   };
 
   const handleOpenUserCallModal = async userItem => {
+    Keyboard.dismiss();
     const userId = userItem?.sender_id || userItem?.id;
     const displayName =
       userItem?.sender_name ||
@@ -3611,24 +3792,38 @@ const DashbaordScreen = ({ navigation }) => {
           <View style={[styles.headerBgCircle, styles.headerBgCircle6]} />
         </View>
 
-        <View style={styles.topBarContent}>
-          <View style={styles.logoSection}>
-            <View style={styles.logoWrapper}>
-              <View>
-                <View style={styles.titleContainer}>
-                  <View style={styles.logoContainer}>
-                    <Image
-                      source={require('../../asset/logo.png')}
-                      style={styles.topBarLogo}
-                      resizeMode="contain"
-                    />
-                  </View>
-                </View>
+        <View
+          style={[
+            styles.topBarContent,
+            isSmallScreen && { paddingHorizontal: 10 },
+          ]}
+        >
+          <View style={styles.topBarLeft}>
+            <View style={styles.brandRow}>
+              <View style={styles.logoIconCrop}>
+                <Image
+                  source={require('../../asset/logo.png')}
+                  style={styles.logoIconCroppedImage}
+                  resizeMode="contain"
+                />
               </View>
+              <Text
+                style={[
+                  styles.brandText,
+                  isSmallScreen && { fontSize: 15 },
+                ]}
+              >
+                <Text style={styles.brandTextBold}>LEAF</Text>COM
+              </Text>
             </View>
-          </View>
 
-          <View style={styles.headerIcons}>
+            <View
+              style={[
+                styles.topBarDivider,
+                isSmallScreen && { marginHorizontal: 6 },
+              ]}
+            />
+
             <TouchableOpacity
               style={styles.topBarProfile}
               onPress={() => setShowSideNav(!showSideNav)}
@@ -3644,24 +3839,27 @@ const DashbaordScreen = ({ navigation }) => {
                 resizeMode="cover"
               />
 
-              <Text style={styles.topBarProfileName} numberOfLines={1}>
+              <Text
+                style={styles.topBarProfileName}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
                 {profileInfo.user_name || 'User'}
               </Text>
             </TouchableOpacity>
+          </View>
 
+          <View style={styles.headerIcons}>
             <TouchableOpacity
-              style={[
-                styles.headerIconButton,
-                styles.headerIconMenu,
-                { height: 30, width: 30, marginRight: 8 },
-              ]}
+              style={styles.topBarActionBtn}
               onPress={() => openModal('dashboard')}
+              activeOpacity={0.8}
             >
               <Image
                 source={require('../../asset/grid.png')}
                 style={{
-                  width: 24,
-                  height: 24,
+                  width: 22,
+                  height: 22,
                   resizeMode: 'contain',
                   tintColor: '#FFFFFF',
                 }}
@@ -3670,19 +3868,15 @@ const DashbaordScreen = ({ navigation }) => {
 
             <View style={styles.notificationBellWrapper}>
               <TouchableOpacity
-                style={[
-                  styles.headerIconButton,
-                  styles.headerIconMenu,
-                  { height: 30, width: 30, marginRight: 8 },
-                ]}
+                style={styles.topBarActionBtn}
                 onPress={() => setShowMessageSidebar(true)}
                 activeOpacity={0.8}
               >
                 <Image
                   source={require('../../asset/bell.png')}
                   style={{
-                    width: 24,
-                    height: 24,
+                    width: 22,
+                    height: 22,
                     resizeMode: 'contain',
                     tintColor: '#FFFFFF',
                   }}
@@ -3771,9 +3965,20 @@ const DashbaordScreen = ({ navigation }) => {
 
               console.log('Opening group:', groupToOpen);
 
+              markConversationAsRead(item.sender_id || item.senderId, {
+                isGroupChat: true,
+                chatGroupId:
+                  groupToOpen.group_id ||
+                  item.group_id ||
+                  item.originalData?.group_id ||
+                  groupToOpen.id,
+                groupName: groupToOpen.group_name || groupToOpen.name,
+              });
+
               navigation.navigate('GroupChat', {
                 id: groupToOpen.id,
                 senderId: groupToOpen.id,
+                notificationSenderId: item.sender_id || item.senderId || '',
                 myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                 name: groupToOpen.name || groupToOpen.group_name,
                 userName: groupToOpen.name || groupToOpen.group_name,
@@ -3801,6 +4006,8 @@ const DashbaordScreen = ({ navigation }) => {
             'office user',
             'department user',
           ].includes(profileTypeDetails);
+
+          markConversationAsRead(item.sender_id || item.senderId);
 
           navigation.navigate('UserChatPage', {
             myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
@@ -3850,19 +4057,25 @@ const DashbaordScreen = ({ navigation }) => {
             </Text> */}
 
             <View style={styles.senderNameRow}>
-              <Text style={styles.senderName}>
+              <Text style={styles.senderName} numberOfLines={1}>
                 {item.userName || 'Unknown User'}
               </Text>
 
               {!!item.sender_profile_type_details && (
                 <View style={styles.senderProfileChip}>
-                  <Text style={styles.senderProfileChipText}>
+                  <Text style={styles.senderProfileChipText} numberOfLines={1}>
                     {item.sender_profile_type_details}
                   </Text>
                 </View>
               )}
             </View>
-            <Text style={styles.messageTime}>{getTimeAgo(item.dateTime)}</Text>
+            <Text style={styles.messageTime} numberOfLines={1}>
+              {getTimeAgo(
+                item.dateTime,
+                item.date || item.originalData?.date,
+                item.time || item.originalData?.time,
+              )}
+            </Text>
           </View>
           <View style={styles.messageFooter}>
             <Text
@@ -3954,7 +4167,7 @@ const DashbaordScreen = ({ navigation }) => {
               <Animated.View
                 style={[
                   styles.sidebarContainer,
-                  { transform: [{ translateX: sidebarAnim }] },
+                  { width: drawerWidth, transform: [{ translateX: sidebarAnim }] },
                 ]}
               >
                 {/* Colorful Header */}
@@ -3981,7 +4194,12 @@ const DashbaordScreen = ({ navigation }) => {
                     />
                   </View>
 
-                  <View style={styles.sidebarHeaderContent}>
+                  <View
+                    style={[
+                      styles.sidebarHeaderContent,
+                      isSmallScreen && { paddingHorizontal: 12 },
+                    ]}
+                  >
                     <View style={styles.sidebarHeaderLeft}>
                       <View style={styles.sidebarTitleContainer}>
                         <TouchableOpacity
@@ -4001,7 +4219,14 @@ const DashbaordScreen = ({ navigation }) => {
                             }}
                           />
                         </TouchableOpacity>
-                        <Text style={styles.sidebarTitle}>Messages</Text>
+                        <Text
+                          style={[
+                            styles.sidebarTitle,
+                            isSmallScreen && { fontSize: 16 },
+                          ]}
+                        >
+                          Messages
+                        </Text>
                       </View>
                       <View style={styles.sidebarHeaderBadges}>
                         <View style={styles.sidebarTotalBadge}>
@@ -5161,7 +5386,7 @@ const DashbaordScreen = ({ navigation }) => {
               styles.quickFilterModalContent,
               {
                 flex: 1,
-                maxHeight: Math.min(SCREEN_HEIGHT * 0.95, SCREEN_HEIGHT - topInset - 16),
+                maxHeight: Math.min(screenHeight * 0.95, screenHeight - topInset - 16),
                 minHeight: undefined,
               },
             ]}
@@ -5585,8 +5810,12 @@ const DashbaordScreen = ({ navigation }) => {
   };
 
   const renderActivityItem = ({ item }) => {
+    const isSelected =
+      selectedActivityId != null &&
+      String(selectedActivityId) === String(item.id);
+
     const getBorderColor = () => {
-      if (item.notSeenCount > 0) return '#6C63FF';
+      if (isSelected) return '#6C63FF';
       switch (item.type) {
         case 'message':
           return '#6C63FF';
@@ -5608,7 +5837,6 @@ const DashbaordScreen = ({ navigation }) => {
     };
 
     const borderColor = getBorderColor();
-    const isUnread = item.notSeenCount > 0;
 
     return (
       <TouchableOpacity
@@ -5616,12 +5844,12 @@ const DashbaordScreen = ({ navigation }) => {
           styles.activityCard,
           {
             borderLeftColor: borderColor,
-            borderLeftWidth: 4,
-            borderColor: isUnread ? '#6C63FF' : '#f1f3f5',
-            borderWidth: isUnread ? 1.5 : 1,
-            backgroundColor: isUnread ? '#faf8ff' : '#fff',
+            borderLeftWidth: isSelected ? 6 : 4,
+            borderColor: isSelected ? '#6C63FF' : '#f1f3f5',
+            borderWidth: isSelected ? 1.5 : 1,
+            backgroundColor: isSelected ? '#faf8ff' : '#fff',
           },
-          isUnread && {
+          isSelected && {
             shadowColor: '#6C63FF',
             shadowOffset: { width: 0, height: 0 },
             shadowOpacity: 0.2,
@@ -5631,6 +5859,7 @@ const DashbaordScreen = ({ navigation }) => {
         ]}
         activeOpacity={0.7}
         onPress={async () => {
+          setSelectedActivityId(item.id);
           const isGroup =
             item.source === 'group' ||
             item.originalData?.source === 'group' ||
@@ -5673,9 +5902,20 @@ const DashbaordScreen = ({ navigation }) => {
 
               console.log('OPENING ACTIVITY GROUP:', groupToOpen);
 
+              markConversationAsRead(item.sender_id || item.senderId, {
+                isGroupChat: true,
+                chatGroupId:
+                  groupToOpen.group_id ||
+                  item.group_id ||
+                  item.originalData?.group_id ||
+                  groupToOpen.id,
+                groupName: groupToOpen.group_name || groupToOpen.name,
+              });
+
               navigation.navigate('GroupChat', {
                 id: groupToOpen.id,
                 senderId: groupToOpen.id,
+                notificationSenderId: item.sender_id || item.senderId || '',
                 myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                 name: groupToOpen.name || groupToOpen.group_name,
                 userName: groupToOpen.name || groupToOpen.group_name,
@@ -5693,6 +5933,8 @@ const DashbaordScreen = ({ navigation }) => {
           }
 
           // Individual conversation: same behavior as renderMessageItem
+          markConversationAsRead(item.sender_id || item.senderId);
+
           navigation.navigate('UserChatPage', {
             myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
             senderId: item.sender_id || item.senderId,
@@ -5848,6 +6090,7 @@ const DashbaordScreen = ({ navigation }) => {
   const renderUserItem = ({ item }) => {
     const contact = contacts.find(c => c.name === item.name);
     const hasUnread = item.unread > 0;
+    const isSelected = String(selectedDirectoryUserId) === String(item.id);
 
     const isGroup =
       item.isChatGroup === true ||
@@ -5857,7 +6100,7 @@ const DashbaordScreen = ({ navigation }) => {
       item.group_id != null;
 
     const getBorderColor = () => {
-      if (hasUnread) return '#6C63FF';
+      if (isSelected) return '#6C63FF';
       if (item.tag.includes('System Admin')) return '#4CAF50';
       if (item.tag.includes('Dialer')) return '#2196F3';
       if (item.tag.includes('Client')) return '#9C27B0';
@@ -5873,12 +6116,12 @@ const DashbaordScreen = ({ navigation }) => {
           styles.userCard,
           {
             borderLeftColor: borderColor,
-            borderLeftWidth: hasUnread ? 6 : 4,
-            borderColor: hasUnread ? '#6C63FF' : '#f1f3f5',
-            borderWidth: hasUnread ? 1.5 : 1,
-            backgroundColor: hasUnread ? '#faf8ff' : '#fff',
+            borderLeftWidth: isSelected ? 6 : 4,
+            borderColor: isSelected ? '#6C63FF' : '#f1f3f5',
+            borderWidth: isSelected ? 1.5 : 1,
+            backgroundColor: isSelected ? '#faf8ff' : '#fff',
           },
-          hasUnread && {
+          isSelected && {
             shadowColor: '#6C63FF',
             shadowOffset: { width: 0, height: 0 },
             shadowOpacity: 0.15,
@@ -5887,11 +6130,22 @@ const DashbaordScreen = ({ navigation }) => {
           },
         ]}
         onPress={() => {
+          setSelectedDirectoryUserId(String(item.id));
+          if (isGroup) {
+            markConversationAsRead(item.sender_id || item.id, {
+              isGroupChat: true,
+              chatGroupId: item.group_id || item.groupId || item.id,
+              groupName: item.group_name || item.name,
+            });
+          } else {
+            markConversationAsRead(item.sender_id || item.id);
+          }
           console.log('Clicked item:', item);
           console.log('Is group:', isGroup);
           if (isGroup) {
             navigation.navigate('GroupChat', {
               senderId: item.id,
+              group_id: item.group_id || item.groupId || '',
               myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
               userName: item.name,
               users: item.users || [],
@@ -5952,6 +6206,8 @@ const DashbaordScreen = ({ navigation }) => {
                     { backgroundColor: '#6C63FF20' },
                   ]}
                   onPress={() => {
+                    setSelectedDirectoryUserId(String(item.id));
+                    markConversationAsRead(item.sender_id || item.id);
                     navigation.navigate('UserChatPage', {
                       myUserId:
                         profileInfo?.id || profileInfo?.user_id || '2467',
@@ -5990,6 +6246,8 @@ const DashbaordScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={[styles.userIconSmall]}
                   onPress={() => {
+                    setSelectedDirectoryUserId(String(item.id));
+                    markConversationAsRead(item.sender_id || item.id);
                     navigation.navigate('UserChatPage', {
                       myUserId:
                         profileInfo?.id || profileInfo?.user_id || '2467',
@@ -6026,7 +6284,10 @@ const DashbaordScreen = ({ navigation }) => {
               )}
               <TouchableOpacity
                 style={[styles.userIconSmall, { backgroundColor: '#4CAF5020' }]}
-                onPress={() => handleOpenUserCallModal(item)}
+                onPress={() => {
+                  setSelectedDirectoryUserId(String(item.id));
+                  handleOpenUserCallModal(item);
+                }}
               >
                 <Image
                   source={require('../../asset/circle-call.png')}
@@ -6041,6 +6302,8 @@ const DashbaordScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={[styles.userIconSmall]}
                   onPress={() => {
+                    setSelectedDirectoryUserId(String(item.id));
+                    markConversationAsRead(item.sender_id || item.id);
                     navigation.navigate('UserChatPage', {
                       myUserId:
                         profileInfo?.id || profileInfo?.user_id || '2467',
@@ -6078,6 +6341,8 @@ const DashbaordScreen = ({ navigation }) => {
               <TouchableOpacity
                 style={[styles.userIconSmall]}
                 onPress={() => {
+                  setSelectedDirectoryUserId(String(item.id));
+                  markConversationAsRead(item.sender_id || item.id);
                   navigation.navigate('UserChatPage', {
                     myUserId: profileInfo?.id || profileInfo?.user_id || '2467',
                     senderId: item.sender_id,
@@ -6169,17 +6434,25 @@ const DashbaordScreen = ({ navigation }) => {
         <View style={styles.activityHeaderContainer}>
           <View style={styles.activityTopRow}>
             {/* Total Activity Count */}
-            <Text style={styles.activityTotalCount}>
+            <Text
+              style={[
+                styles.activityTotalCount,
+                isSmallScreen && { fontSize: 12.5 },
+              ]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
               {hasQuickFilters
                 ? `${filteredActivities.length} out of ${totalActivities} Activities`
                 : `Total: ${totalActivities} Activities`}
             </Text>
 
-            {/* Filter Buttons */}
+            {/* Filter & Search Controls */}
             <View style={styles.activityFilterContainer}>
               <TouchableOpacity
                 style={[
                   styles.activityFilterChip,
+                  isSmallScreen && { paddingHorizontal: 8, paddingVertical: 6 },
                   hasQuickFilters && styles.activityFilterChipActive,
                 ]}
                 onPress={() => openModal('activityQuickFilter')}
@@ -6187,8 +6460,8 @@ const DashbaordScreen = ({ navigation }) => {
                 <Image
                   source={require('../../asset/options.png')}
                   style={{
-                    width: 16,
-                    height: 16,
+                    width: isSmallScreen ? 15 : 16,
+                    height: isSmallScreen ? 15 : 16,
                     resizeMode: 'contain',
                     tintColor: hasQuickFilters ? '#fff' : '#6C63FF',
                   }}
@@ -6204,35 +6477,47 @@ const DashbaordScreen = ({ navigation }) => {
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={styles.activityFilterChip}
+                style={[
+                  styles.activityFilterChip,
+                  isSmallScreen && { paddingHorizontal: 9, paddingVertical: 6 },
+                ]}
                 onPress={() => openModal('activityTime')}
               >
                 <Image
                   source={require('../../asset/time.png')}
                   style={{
-                    width: 16,
-                    height: 16,
+                    width: isSmallScreen ? 14 : 16,
+                    height: isSmallScreen ? 14 : 16,
                     resizeMode: 'contain',
                     tintColor: '#6C63FF',
                   }}
                 />
-                <Text style={styles.activityFilterChipText}>
+                <Text
+                  style={[
+                    styles.activityFilterChipText,
+                    isSmallScreen && { fontSize: 11.5 },
+                  ]}
+                  numberOfLines={1}
+                >
                   {activityTimeFilters.find(f => f.id === activityTimeFilter)
                     ?.label || 'This Week'}
                 </Text>
               </TouchableOpacity>
-            </View>
 
-            {/* Search Icon */}
-            <TouchableOpacity
-              style={styles.activitySearchIconButton}
-              onPress={() => setShowActivitySearch(prev => !prev)}
-            >
-              <Image
-                source={require('../../asset/search.png')}
-                style={styles.activitySearchIcon}
-              />
-            </TouchableOpacity>
+              {/* Search Icon */}
+              <TouchableOpacity
+                style={[
+                  styles.activitySearchIconButton,
+                  isSmallScreen && { width: 32, height: 32 },
+                ]}
+                onPress={() => setShowActivitySearch(prev => !prev)}
+              >
+                <Image
+                  source={require('../../asset/search.png')}
+                  style={styles.activitySearchIcon}
+                />
+              </TouchableOpacity>
+            </View>
           </View>
 
           {/* Search Input - visible only when search icon is pressed */}
@@ -7929,6 +8214,7 @@ const DashbaordScreen = ({ navigation }) => {
           style={[
             styles.sideNavModal,
             {
+              width: sideNavWidth,
               paddingTop: Platform.OS === 'ios' ? Math.max(topInset, 20) + 12 : 40,
             },
           ]}
@@ -8684,6 +8970,7 @@ const DashbaordScreen = ({ navigation }) => {
         style={styles.container}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
+        onStartShouldSetResponderCapture={dismissKeyboardIfOutsideInput}
         enabled={
           !showDialModal &&
           !showWhatsAppModal &&
@@ -8738,114 +9025,24 @@ const DashbaordScreen = ({ navigation }) => {
         statusBarTranslucent
         onRequestClose={() => setShowCallModal(false)}
       >
-        <View style={styles.callModalOverlay}>
-          <TouchableWithoutFeedback onPress={() => setShowCallModal(false)}>
-            <View style={styles.callModalBackdrop} />
-          </TouchableWithoutFeedback>
-
-          <View style={styles.callModalContainer}>
-            <View style={styles.callModalHeader}>
-              <View>
-                <Text style={styles.callModalTitle}>Select Contact</Text>
-
-                <Text style={styles.callModalSubtitle}>
-                  Choose a phone number to call
-                </Text>
-              </View>
-
-              <TouchableOpacity
-                onPress={() => setShowCallModal(false)}
-                style={styles.callCloseButton}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.callCloseText}>✕</Text>
-              </TouchableOpacity>
-            </View>
-
-            {isLoadingCallContacts ? (
-              <ActivityIndicator
-                size="large"
-                color="#76577F"
-                style={{ marginVertical: 30 }}
-              />
-            ) : (
-              <FlatList
-                data={callContacts}
-                keyExtractor={item => String(item.id)}
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                ListEmptyComponent={
-                  <Text style={styles.callEmptyText}>
-                    No phone numbers available.
-                  </Text>
-                }
-                renderItem={({ item }) => {
-                  const isSelected =
-                    String(selectedCallContact?.id) === String(item.id);
-
-                  return (
-                    <TouchableOpacity
-                      style={[
-                        styles.callContactItem,
-                        isSelected && styles.callContactItemSelected,
-                      ]}
-                      onPress={() => setSelectedCallContact(item)}
-                      activeOpacity={0.75}
-                    >
-                      <View style={styles.callContactAvatar}>
-                        <Text style={styles.callContactAvatarText}>
-                          {(item.name || 'C').charAt(0).toUpperCase()}
-                        </Text>
-                      </View>
-
-                      <View style={styles.callContactInfo}>
-                        <Text style={styles.callContactName}>
-                          {item.name || 'Unnamed Contact'}
-                        </Text>
-
-                        {!!item.role && (
-                          <Text style={styles.callContactRole}>{item.role}</Text>
-                        )}
-
-                        <Text style={styles.callContactNumber}>
-                          {item.phoneNumber}
-                        </Text>
-                      </View>
-
-                      <View style={styles.callRadioOuter}>
-                        {isSelected && <View style={styles.callRadioInner} />}
-                      </View>
-                    </TouchableOpacity>
-                  );
-                }}
-              />
-            )}
-
-            <TouchableOpacity
-              style={[
-                styles.startCallButton,
-                (!selectedCallContact || isCalling || isLoadingCallContacts) &&
-                styles.startCallButtonDisabled,
-              ]}
-              onPress={handleStartUserCall}
-              disabled={
-                !selectedCallContact || isCalling || isLoadingCallContacts
-              }
-              activeOpacity={0.8}
-            >
-              {isCalling ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <>
-                  <Text style={styles.startCallIcon}>☎</Text>
-                  <Text style={styles.startCallButtonText}>
-                    Call Selected Number
-                  </Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
+        <ContactPickerSheet
+          title="Select Contact"
+          subtitle="Choose a phone number to call"
+          contacts={callContacts}
+          numberKey="phoneNumber"
+          selectedId={selectedCallContact?.id}
+          onSelectContact={item => {
+            Keyboard.dismiss();
+            setSelectedCallContact(item);
+          }}
+          onConfirm={handleStartUserCall}
+          onClose={() => setShowCallModal(false)}
+          confirmLabel="Call Selected Number"
+          confirmIconText="☎"
+          loading={isLoadingCallContacts}
+          confirmLoading={isCalling}
+          emptyText="No phone numbers available."
+        />
       </AppModal>
 
       <AppModal
@@ -8918,11 +9115,10 @@ const styles = StyleSheet.create({
   // ============================================================
   dashboardHeader: {
     paddingTop: Platform.OS === 'ios' ? 60 : 20,
-
-    paddingBottom: 12,
+    paddingBottom: 20,
     backgroundColor: '#5C4FC9',
-    borderBottomLeftRadius: 30,
-    borderBottomRightRadius: 30,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
     position: 'relative',
     overflow: 'hidden',
   },
@@ -8998,12 +9194,55 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    paddingHorizontal: 14,
+    minHeight: 44,
     zIndex: 1,
   },
-  logoSection: {
+  topBarLeft: {
     flex: 1,
-    width: '100%',
-    backgroundColor: '#FFF',
+    flexDirection: 'row',
+    alignItems: 'center',
+    minWidth: 0,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: 6,
+  },
+  logoIconCrop: {
+    width: 19,
+    height: 32,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  logoIconCroppedImage: {
+    position: 'absolute',
+    left: -6,
+    top: 0,
+    width: 100.7,
+    height: 32,
+  },
+  brandText: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '300',
+    letterSpacing: 0.6,
+  },
+  brandTextBold: {
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  topBarDivider: {
+    width: 1,
+    height: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.35)',
+    marginHorizontal: 10,
+    flexShrink: 0,
+  },
+  logoSection: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   logoWrapper: {
     flexDirection: 'row',
@@ -9113,8 +9352,16 @@ const styles = StyleSheet.create({
   headerIcons: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginRight: 20,
+    gap: 10,
+    marginLeft: 8,
+    flexShrink: 0,
+  },
+  topBarActionBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerIconButton: {
     width: 30,
@@ -9360,13 +9607,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 8,
     paddingBottom: 16,
+    gap: 8,
     position: 'relative',
     zIndex: 1,
   },
   sidebarHeaderLeft: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 8,
   },
   sidebarTitleContainer: {
     flexDirection: 'row',
@@ -9420,6 +9671,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 0,
   },
   sidebarHeaderBtn: {
     padding: 6,
@@ -9474,11 +9726,13 @@ const styles = StyleSheet.create({
   },
   messageContent: {
     flex: 1,
+    minWidth: 0,
   },
   messageHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    alignItems: 'flex-start',
+    gap: 8,
     marginBottom: 4,
   },
   messageUserName: {
@@ -9492,20 +9746,24 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   messageTime: {
-    fontSize: 12,
-    color: '#999',
+    fontSize: 11,
+    color: '#8E8E93',
+    flexShrink: 0,
+    textAlign: 'right',
+    paddingTop: 2,
     fontFamily: 'sans-serif',
   },
   messageFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
   },
   messageLastText: {
     fontSize: 13,
     color: '#666',
     flex: 1,
-    marginRight: 8,
+    minWidth: 0,
     fontFamily: 'sans-serif',
   },
   messageUnreadText: {
@@ -9516,6 +9774,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexShrink: 0,
   },
   messageReadStatus: {
     flexDirection: 'row',
@@ -9577,12 +9836,13 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   navItem: {
+    flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 6,
-    paddingHorizontal: 12,
+    paddingHorizontal: 8,
     borderRadius: 20,
-    minWidth: 70,
   },
   activeNavItem: {
     backgroundColor: '#f0edff',
@@ -10908,12 +11168,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   activityTotalCount: {
-    fontSize: 14,
+    fontSize: 13.5,
     color: '#333',
     fontWeight: '600',
     fontFamily: 'sans-serif',
-    alignItems: 'flex-start',
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
   },
   activityUnreadContainer: {
     flexDirection: 'row',
@@ -10943,12 +11203,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#f8f9fa',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: '#e9ecef',
-    gap: 6,
+    gap: 5,
   },
   activityFilterChipActive: {
     backgroundColor: '#6C63FF',
@@ -11789,25 +12049,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     width: '100%',
+    flexWrap: 'wrap',
+    rowGap: 8,
+    columnGap: 8,
   },
 
   activityFilterContainer: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 6,
     marginBottom: 0,
+    marginLeft: 'auto',
+    flexShrink: 0,
     flexWrap: 'nowrap',
   },
 
   activitySearchIconButton: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 10,
     backgroundColor: '#f8f9fa',
     borderWidth: 1,
     borderColor: '#e9ecef',
+    flexShrink: 0,
   },
 
   activitySearchIcon: {
@@ -11839,27 +12106,28 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   topBarProfile: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    marginRight: 8,
-    paddingHorizontal: 6,
+    minWidth: 0,
     gap: 8,
   },
 
   topBarProfileImage: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
     backgroundColor: '#FFFFFF',
+    flexShrink: 0,
   },
 
   topBarProfileName: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
-    maxWidth: 100,
+    flexShrink: 1,
   },
   notificationBellWrapper: {
     position: 'relative',
@@ -11869,8 +12137,8 @@ const styles = StyleSheet.create({
 
   notificationBadge: {
     position: 'absolute',
-    top: -5,
-    right: 2,
+    top: -3,
+    right: -3,
     minWidth: 18,
     height: 18,
     borderRadius: 9,
@@ -11878,7 +12146,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: '#FFFFFF',
     zIndex: 10,
   },
@@ -11953,15 +12221,19 @@ const styles = StyleSheet.create({
   },
 
   senderNameRow: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
+    gap: 5,
   },
 
   senderName: {
     fontSize: 14,
     fontWeight: '600',
     color: '#222222',
+    flexShrink: 1,
   },
 
   senderProfileDetails: {
@@ -11972,13 +12244,13 @@ const styles = StyleSheet.create({
 
   senderProfileChip: {
     backgroundColor: '#F1EAF5',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 12,
-    marginLeft: 7,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: '#DCCBE8',
     alignSelf: 'center',
+    maxWidth: '100%',
   },
 
   senderProfileChipText: {
